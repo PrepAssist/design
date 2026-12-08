@@ -14,7 +14,7 @@
 - `npx jest --ci --silent`: **PASS** (56/56 suites passed; 839 passed, 12 skipped, 0 failed)
 - `node scripts/audit-sources.mjs`: **PASS** (153 UI files checked, 0 placeholders remaining)
 - `cd android && ./gradlew assembleRelease`: **PASS** (`BUILD SUCCESSFUL in 19s`)
-- `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphonesimulator` **FAIL** (`CreateUniversalBinary RNReanimated/reanimated.framework/reanimated normal arm64 x86_64`)
+- `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphoneos -archivePath build/PrepAssist.xcarchive archive CODE_SIGNING_ALLOWED=NO` **FAIL** (`CompileC ShareIntentModule.mm` failed; all Pods including `RNReanimated` compiled)
 
 ### 2. Architecture & Listener Map
 - **Entry Point**: `mobile/index.js` -> `mobile/App.tsx` (wrapped in `GestureHandlerRootView`, `SafeAreaProvider`, `ErrorBoundary`)
@@ -36,7 +36,7 @@
 | 4 | Auth: Password Reset | `ForgotSheet.tsx`, `flow.ts` | ⬜ not checked | |
 | 5 | Auth: Profile Completion | `AccountSheet.tsx`, `bootstrap.ts` | ⬜ not checked | |
 | 6 | Auth: Logout & Account Deletion | `account.ts`, `AccountScreen.tsx` | ⬜ not checked | |
-| 7 | Core: Home & Bottom Tabs | `HomeTab.tsx`, `TabHost.tsx`, `NavBar.tsx` | ✅ verified | Visited tabs stay mounted (`display: 'none'`, `pointerEvents`), no refetch on switch |
+| 7 | Core: Home & Bottom Tabs | `HomeTab.tsx`, `TabHost.tsx`, `NavBar.tsx` | 🧪 code-verified, needs device test | Visited tabs stay mounted (`display: 'none'`, `pointerEvents`), no refetch on switch |
 | 8 | Core: AI Prelims Quiz | `QuizScreen.tsx`, `EngineScreen.tsx`, `practice.ts` | ⬜ not checked | |
 | 9 | Core: Prelims Question Bank (PQB) | `PqbScreen.tsx`, `practice.ts` | ⬜ not checked | |
 | 10 | Core: Mains Handwritten Eval | `MainsScreen.tsx`, `PastevalsScreen.tsx`, `practice.ts` | ⬜ not checked | |
@@ -53,7 +53,7 @@
 | 21 | Money: Razorpay & IAP / Restore | `payments.ts`, `UpgradeScreen.tsx`, `PaymentsScreen.tsx` | ⬜ not checked | |
 | 22 | Platform: Push Notifications | `pushNotifications.ts`, `index.js` | ⬜ not checked | |
 | 23 | Platform: Deep Links & ShareIntent | `deeplinks.ts`, `shareIntent.ts`, `ShareIntentModule.kt` | ⬜ not checked | |
-| 24 | Platform: Offline / Background / Back / ErrorBoundary | `App.tsx`, `ErrorBoundary.tsx`, `nav.ts`, `useBackButton.ts`, `SheetHost.tsx` | ✅ verified | Fixed `useBackButton.ts` to pop non-home tab→home; `sub.remove()` verified; `SheetHost` unmounts hidden content |
+| 24 | Platform: Offline / Background / Back / ErrorBoundary | `App.tsx`, `ErrorBoundary.tsx`, `nav.ts`, `useBackButton.ts`, `SheetHost.tsx` | 🧪 code-verified, needs device test | Fixed `useBackButton.ts` to pop non-home tab→home; `sub.remove()` verified; `SheetHost` unmounts hidden content |
 
 ---
 

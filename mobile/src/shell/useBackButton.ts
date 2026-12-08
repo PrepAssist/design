@@ -5,7 +5,7 @@
 import { useEffect } from 'react';
 import { BackHandler, Keyboard } from 'react-native';
 import { act } from '../actions';
-import { isProfileLocked } from '../navigation/nav';
+import { isProfileLocked, setTab } from '../navigation/nav';
 import { getS } from '../store';
 import { dismissKeyboard } from './keyboard';
 
@@ -36,7 +36,7 @@ export function useBackButton(): void {
         return true;
       }
       if (s.tab && s.tab !== 'home') {
-        act('setTab:home');
+        setTab('home');
         return true;
       }
       return false;
