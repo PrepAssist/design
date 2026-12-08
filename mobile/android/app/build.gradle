@@ -106,6 +106,11 @@ android {
                 storePassword localProperties.getProperty('STORE_PASSWORD')
                 keyAlias localProperties.getProperty('KEY_ALIAS')
                 keyPassword localProperties.getProperty('KEY_PASSWORD')
+            } else if (project.hasProperty('MYAPP_UPLOAD_STORE_FILE')) {
+                storeFile file(MYAPP_UPLOAD_STORE_FILE)
+                storePassword MYAPP_UPLOAD_STORE_PASSWORD
+                keyAlias MYAPP_UPLOAD_KEY_ALIAS
+                keyPassword MYAPP_UPLOAD_KEY_PASSWORD
             } else {
                 storeFile file('debug.keystore')
                 storePassword 'android'
