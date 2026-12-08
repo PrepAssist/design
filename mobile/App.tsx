@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { StatusBar, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ensureChannel } from './src/services/pushNotifications';
 import { ErrorBoundary } from './src/shell/ErrorBoundary';
 import { Shell } from './src/shell/Shell';
 import { useStore } from './src/store';
@@ -10,6 +12,10 @@ import { useStore } from './src/store';
 // The app draws edge to edge under the status bar (React Native 0.88 always does), as the HTML does
 // with viewport-fit=cover.
 function App(): React.JSX.Element {
+  useEffect(() => {
+    ensureChannel().catch(() => {});
+  }, []);
+
   // Test mode only (prepassist://insets/zero): the OS status bar is hidden so a screenshot shows the
   // top rows of the app, which the reference capture has and the status bar would otherwise cover.
   const zeroInsets = useStore(s => s.insetsMode === 'zero');
@@ -27,12 +33,14 @@ function App(): React.JSX.Element {
     reelOn || magicOn || (stage === 'app' && !topLiveId) || topLiveId === 'onestep' || topLiveId === 'upgrade';
   return (
     <GestureHandlerRootView style={styles.root}>
-      <SafeAreaProvider>
-        <StatusBar barStyle={darkStatus ? 'light-content' : 'dark-content'} hidden={zeroInsets} animated={false} />
-        <ErrorBoundary>
-          <Shell />
-        </ErrorBoundary>
-      </SafeAreaProvider>
+      <KeyboardProvider>
+        <SafeAreaProvider>
+          <StatusBar barStyle={darkStatus ? 'light-content' : 'dark-content'} hidden={zeroInsets} animated={false} />
+          <ErrorBoundary>
+            <Shell />
+          </ErrorBoundary>
+        </SafeAreaProvider>
+      </KeyboardProvider>
     </GestureHandlerRootView>
   );
 }

@@ -41,6 +41,7 @@
     "react-native-haptic-feedback": "^2.3.4",
     "react-native-iap": "^14.7.20",
     "react-native-image-picker": "^8.3.0",
+    "react-native-keyboard-controller": "^1.25.0",
     "react-native-linear-gradient": "2.8.3",
     "react-native-markdown-display": "^7.0.2",
     "react-native-nitro-modules": "^0.35.10",

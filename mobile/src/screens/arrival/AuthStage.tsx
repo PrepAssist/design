@@ -12,9 +12,10 @@
 //     into the hidden meter, so it is not ported.
 //   startCountdown / passTilt: their elements (#cdD…, #passStage) are not in the final markup.
 //   `.alt2 > span` ("or continue with") is display:none (L1166).
-import React, { useCallback, useEffect, useRef } from 'react';
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import type { KeyboardEvent, ScrollViewInstance, TextInputInstance } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAwareScrollView, type KeyboardAwareScrollViewRef } from 'react-native-keyboard-controller';
+import type { KeyboardEvent, ReturnKeyTypeOptions, TextInputInstance } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedProps,
@@ -28,6 +29,7 @@ import Svg, { Path } from 'react-native-svg';
 import { act } from '../../actions';
 import { Field, Logo, PenCTA, Icon } from '../../components';
 import { easeVar } from '../../shell/anim';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { getS, setS, useStore } from '../../store';
 import type { AuthFieldId } from '../../store/slices/arrival';
 import { font, palettes, useInsets } from '../../theme';
@@ -88,12 +90,7 @@ function FormIn({ children, style }: { children: React.ReactNode; style?: object
 function LiveDot(): React.JSX.Element {
   return (
     <View style={styles.dot}>
-      <View
-        style={[
-          styles.dotRing,
-          { top: -3, left: -3, right: -3, bottom: -3, borderRadius: 6, backgroundColor: 'rgba(245, 160, 31, 0.25)' },
-        ]}
-      />
+      <View style={styles.dotHalo} />
       <View style={styles.dotCore} />
     </View>
   );
@@ -144,19 +141,30 @@ function AppleMark({ color = '#FFFFFF', size = 18 }: { color?: string; size?: nu
 }
 
 /** .pl-foot (L5010-L5013): App Store 4.8 / HIG compliant (Apple >=140x48pt + Google 48x48 icon-only on iOS). */
-function Foot({ up, sab }: { up: boolean; sab: number }): React.JSX.Element {
+function Foot({ up, sab, busy }: { up: boolean; sab: number; busy: boolean }): React.JSX.Element {
   const isIos = Platform.OS === 'ios';
   const appleLabel = up ? 'Sign up with Apple' : 'Sign in with Apple';
+  const handleSocial = (provider: 'Apple' | 'Google') => {
+    if (busy) return;
+    dismissKeyboard();
+    act(`social:${provider}`);
+  };
+  const handleLegal = (docType: 'terms' | 'privacy') => {
+    dismissKeyboard();
+    act(`push:legal:${docType}`);
+  };
   return (
     <View style={[up ? styles.footUp : styles.foot, up && { paddingBottom: 18 + sab }]}>
       <View style={[styles.alt2, up && styles.alt2Up]}>
         {isIos ? (
           <>
             <Pressable
-              onPress={() => act('social:Apple')}
-              style={[styles.socBtn, styles.socApple]}
+              onPress={() => handleSocial('Apple')}
+              disabled={busy}
+              style={[styles.socBtn, styles.socApple, busy && styles.btnDisabled]}
               accessibilityRole="button"
               accessibilityLabel={appleLabel}
+              accessibilityState={{ disabled: busy }}
               testID="auth.social.apple">
               <AppleMark color="#FFFFFF" size={18} />
               <Txt style={styles.socAppleT} numberOfLines={1}>
@@ -164,20 +172,24 @@ function Foot({ up, sab }: { up: boolean; sab: number }): React.JSX.Element {
               </Txt>
             </Pressable>
             <Pressable
-              onPress={() => act('social:Google')}
-              style={[styles.socBtn, styles.socGoogleIos]}
+              onPress={() => handleSocial('Google')}
+              disabled={busy}
+              style={[styles.socBtn, styles.socGoogleIos, busy && styles.btnDisabled]}
               accessibilityRole="button"
               accessibilityLabel="Continue with Google"
+              accessibilityState={{ disabled: busy }}
               testID="auth.social.google">
               <GoogleMark size={20} />
             </Pressable>
           </>
         ) : (
           <Pressable
-            onPress={() => act('social:Google')}
-            style={[styles.socBtn, styles.socGoogle]}
+            onPress={() => handleSocial('Google')}
+            disabled={busy}
+            style={[styles.socBtn, styles.socGoogle, busy && styles.btnDisabled]}
             accessibilityRole="button"
             accessibilityLabel="Continue with Google"
+            accessibilityState={{ disabled: busy }}
             testID="auth.social.google">
             <GoogleMark size={16} />
             <Txt style={styles.socGoogleT} numberOfLines={1}>
@@ -188,11 +200,11 @@ function Foot({ up, sab }: { up: boolean; sab: number }): React.JSX.Element {
       </View>
       <Txt style={[styles.fine, up && styles.fineUp]}>
         By continuing you agree to PrepAssist’s{' '}
-        <Txt style={styles.fineA} onPress={() => act('push:legal:terms')}>
+        <Txt style={styles.fineA} onPress={() => handleLegal('terms')}>
           Terms
         </Txt>{' '}
         &amp;{' '}
-        <Txt style={styles.fineA} onPress={() => act('push:legal:privacy')}>
+        <Txt style={styles.fineA} onPress={() => handleLegal('privacy')}>
           Privacy Policy
         </Txt>
         .
@@ -211,6 +223,10 @@ function AuthField({
   placeholder,
   inputRef,
   keyboardType,
+  returnKeyType,
+  textContentType,
+  autoComplete,
+  onSubmitEditing,
   onFocus,
   onBlur,
 }: {
@@ -222,6 +238,10 @@ function AuthField({
   placeholder?: string;
   inputRef?: React.Ref<TextInputInstance>;
   keyboardType?: 'email-address' | 'phone-pad' | 'number-pad';
+  returnKeyType?: ReturnKeyTypeOptions;
+  textContentType?: 'oneTimeCode' | 'emailAddress' | 'password' | 'newPassword' | 'name' | 'telephoneNumber' | 'none';
+  autoComplete?: 'sms-otp' | 'one-time-code' | 'email' | 'password' | 'name' | 'tel' | 'off';
+  onSubmitEditing?: () => void;
   onFocus?: () => void;
   onBlur?: () => void;
 }): React.JSX.Element {
@@ -258,6 +278,10 @@ function AuthField({
       prefix={prefix}
       placeholder={placeholder}
       keyboardType={keyboardType}
+      returnKeyType={returnKeyType}
+      textContentType={textContentType}
+      autoComplete={autoComplete}
+      onSubmitEditing={onSubmitEditing}
       maxLength={id === 'upPhone' ? 10 : id === 'inOtp' ? 6 : undefined}
       autoCapitalize={keyboardType === 'email-address' || id === 'inEmail' || secure ? 'none' : undefined}
       radius={14}
@@ -282,13 +306,19 @@ function AuthStage(): React.JSX.Element {
   const shown = useStore(s => (s.stage === 'auth' ? s.stageShown : -1));
   const formIn = useStore(s => s.authFormIn);
   const signing = useStore(s => s.authSigning);
-  const focusN = useStore(s => s.authFocus);
+  const authBusy = useStore(s => s.authBusy);
+  const smsResendN = useStore(s => s.smsResendN);
   const inEmailVal = useStore(s => s.authF.inEmail);
   const loginPhoneStep = useStore(s => s.loginPhoneStep);
   const isPhoneLogin = detectIdentifierType(inEmailVal) === 'phone';
   const nameRef = useRef<TextInputInstance>(null);
-  const inScrollRef = useRef<ScrollViewInstance>(null);
-  const upScrollRef = useRef<ScrollViewInstance>(null);
+  const inPwRef = useRef<TextInputInstance>(null);
+  const upPhoneRef = useRef<TextInputInstance>(null);
+  const upEmailRef = useRef<TextInputInstance>(null);
+  const upPwRef = useRef<TextInputInstance>(null);
+  const upPw2Ref = useRef<TextInputInstance>(null);
+  const inScrollRef = useRef<KeyboardAwareScrollViewRef>(null);
+  const upScrollRef = useRef<KeyboardAwareScrollViewRef>(null);
   const letterY = useRef(0);
   const upFormY = useRef(0);
   const upFieldY = useRef<Partial<Record<AuthFieldId, number>>>({});
@@ -297,6 +327,17 @@ function AuthStage(): React.JSX.Element {
   const kbH = useSharedValue(0);
   const kbSpacerStyle = useAnimatedStyle(() => ({ height: kbH.value }));
   const wiggle = usePenWiggle(signing);
+  const [segW, setSegW] = useState(0);
+  const pillP = useSharedValue(up ? 1 : 0);
+  useEffect(() => {
+    pillP.value = withTiming(up ? 1 : 0, { duration: 220, easing: easeVar });
+  }, [up, pillP]);
+  const segPillStyle = useAnimatedStyle(() => {
+    const travel = segW > 8 ? (segW - 8) / 2 : 0;
+    return {
+      transform: [{ translateX: pillP.value * travel }],
+    };
+  });
 
   const scrollInToCard = useCallback(() => {
     const targetY = Math.max(0, letterY.current - sat - 12);
@@ -353,10 +394,22 @@ function AuthStage(): React.JSX.Element {
     if (!up) focusedUpId.current = null;
   }, [up]);
 
-  // authTab('up'): setTimeout(() => $('#upName').focus({ preventScroll: true }), 400)
-  useEffect(() => {
-    if (focusN && getS().authMode === 'up') nameRef.current?.focus();
-  }, [focusN]);
+  const switchTab = useCallback((next: 'in' | 'up') => {
+    dismissKeyboard();
+    act(`authTab:${next}`);
+  }, []);
+
+  const handleSignInPress = useCallback(() => {
+    if (authBusy) return;
+    dismissKeyboard();
+    act('signin');
+  }, [authBusy]);
+
+  const handleSignUpPress = useCallback(() => {
+    if (authBusy) return;
+    dismissKeyboard();
+    act('signup');
+  }, [authBusy]);
 
   const onUpFocus = useCallback(
     (id: AuthFieldId) => {
@@ -370,194 +423,330 @@ function AuthStage(): React.JSX.Element {
     if (kbH.value > 0) scrollInToCard();
   }, [kbH, scrollInToCard]);
 
+  const inLabel = authBusy
+    ? isPhoneLogin
+      ? loginPhoneStep === 'otp'
+        ? 'Verifying OTP…'
+        : 'Sending OTP…'
+      : 'Signing in…'
+    : isPhoneLogin
+      ? loginPhoneStep === 'otp'
+        ? 'Verify & Sign in'
+        : 'Continue with OTP'
+      : 'Sign in';
+
   const inBody = (
-    <ScrollView
+    <KeyboardAwareScrollView
+      bottomOffset={24}
       ref={inScrollRef}
       style={styles.fill}
       contentContainerStyle={[styles.wrap, { paddingTop: sat + 10, paddingBottom: sab + 12 }]}
       showsVerticalScrollIndicator={false}
-      keyboardDismissMode="interactive"
+      keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled">
-      <View style={styles.halo} />
-      <View style={styles.top}>
-        <View style={styles.logo}>
-          <Logo size={44} />
-        </View>
-        <View style={styles.name}>
-          <Txt style={styles.nameT}>PrepAssist</Txt>
-          <Txt style={styles.nameS}>Civil Services · 2027</Txt>
-        </View>
-      </View>
-      <View style={styles.h1}>
-        <Txt style={styles.h1T}>Every officer</Txt>
-        <View style={styles.h1Row}>
-          <Txt style={styles.h1T}>once </Txt>
-          <View style={styles.und}>
-            <Txt style={[styles.h1T, styles.h1Em]}>signed in.</Txt>
-            <SignedUnderline key={shown} />
+      <View style={styles.dismissWrap}>
+        <View style={styles.halo} />
+        <View style={styles.top}>
+          <View style={styles.logo}>
+            <Logo size={44} />
+          </View>
+          <View style={styles.name}>
+            <Txt style={styles.nameT}>PrepAssist</Txt>
+            <Txt style={styles.nameS}>Civil Services · 2027</Txt>
           </View>
         </View>
-      </View>
-      <View style={styles.days}>
-        <LiveDot />
-        <Txt style={styles.daysT}>Your preparation, one desk</Txt>
-      </View>
-      <View
-        style={styles.letter}
-        onLayout={e => {
-          letterY.current = e.nativeEvent.layout.y;
-        }}>
-        <Txt style={styles.ltK}>Aspirant’s register · CSE 2027</Txt>
-        <Txt style={[styles.ltT, styles.ltTIn]}>Welcome back</Txt>
-        <View style={styles.seg}>
-          <View style={styles.segPill} />
-          <Pressable onPress={() => act('authTab:in')} style={styles.segB} testID="auth.tab.in">
-            <Txt style={[styles.segT, styles.segOn]}>Sign in</Txt>
-          </Pressable>
-          <Pressable onPress={() => act('authTab:up')} style={styles.segB} testID="auth.tab.up">
-            <Txt style={styles.segT}>Create account</Txt>
-          </Pressable>
+        <View style={styles.h1}>
+          <Txt style={styles.h1T}>Every officer</Txt>
+          <View style={styles.h1Row}>
+            <Txt style={styles.h1T}>once </Txt>
+            <View style={styles.und}>
+              <Txt style={[styles.h1T, styles.h1Em]}>signed in.</Txt>
+              <SignedUnderline key={shown} />
+            </View>
+          </View>
         </View>
-        <FormIn key={`${shown}.${formIn}`} style={styles.formIn}>
-          <AuthField
-            id="inEmail"
-            label="Email or Mobile"
-            up={false}
-            onFocus={onInFocus}
-          />
-          {isPhoneLogin ? (
-            loginPhoneStep === 'otp' ? (
+        <View style={styles.days}>
+          <LiveDot />
+          <Txt style={styles.daysT}>Your preparation, one desk</Txt>
+        </View>
+        <View
+          style={styles.letter}
+          onLayout={e => {
+            letterY.current = e.nativeEvent.layout.y;
+          }}>
+          <Txt style={styles.ltK}>Aspirant’s register · CSE 2027</Txt>
+          <Txt style={[styles.ltT, styles.ltTIn]}>Welcome back</Txt>
+          <View
+            style={styles.seg}
+            onLayout={e => {
+              setSegW(e.nativeEvent.layout.width);
+            }}>
+            <Animated.View style={[styles.segPill, segPillStyle]} />
+            <Pressable onPress={() => switchTab('in')} style={styles.segB} testID="auth.tab.in">
+              <Txt style={[styles.segT, !up && styles.segOn]}>Sign in</Txt>
+            </Pressable>
+            <Pressable onPress={() => switchTab('up')} style={styles.segB} testID="auth.tab.up">
+              <Txt style={[styles.segT, up && styles.segOn]}>Create account</Txt>
+            </Pressable>
+          </View>
+          <FormIn key={`${shown}.${formIn}`} style={styles.formIn}>
+            <AuthField
+              id="inEmail"
+              label="Email or Mobile"
+              up={false}
+              keyboardType="email-address"
+              returnKeyType={isPhoneLogin ? 'done' : 'next'}
+              textContentType="emailAddress"
+              autoComplete="email"
+              onSubmitEditing={() => {
+                if (isPhoneLogin) {
+                  handleSignInPress();
+                } else {
+                  inPwRef.current?.focus();
+                }
+              }}
+              onFocus={onInFocus}
+            />
+            {isPhoneLogin ? (
+              loginPhoneStep === 'otp' ? (
+                <>
+                  <AuthField
+                    id="inOtp"
+                    label="SMS OTP"
+                    up={false}
+                    keyboardType="number-pad"
+                    returnKeyType="done"
+                    textContentType="oneTimeCode"
+                    autoComplete="sms-otp"
+                    onSubmitEditing={handleSignInPress}
+                    onFocus={onInFocus}
+                  />
+                  <View style={styles.flRowSplit}>
+                    <Ul
+                      label="Change number"
+                      textStyle={styles.fg}
+                      onPress={() => {
+                        dismissKeyboard();
+                        resetPhoneLogin();
+                      }}
+                      testID="auth.phoneReset"
+                    />
+                    <Ul
+                      label={smsResendN > 0 ? `Resend in ${smsResendN}s` : 'Resend OTP'}
+                      textStyle={smsResendN > 0 ? styles.fgOff : styles.fg}
+                      noLine={smsResendN > 0}
+                      disabled={smsResendN > 0 || authBusy}
+                      onPress={() => {
+                        dismissKeyboard();
+                        resendLoginOtp().catch(() => {});
+                      }}
+                      testID="auth.phoneResend"
+                    />
+                  </View>
+                </>
+              ) : (
+                <View style={styles.flRow}>
+                  <Txt style={styles.phoneHint}>Verified via Trusted Device or SMS OTP</Txt>
+                </View>
+              )
+            ) : (
               <>
                 <AuthField
-                  id="inOtp"
-                  label="SMS OTP"
+                  id="inPw"
+                  label="Password"
+                  secure
                   up={false}
-                  keyboardType="number-pad"
+                  inputRef={inPwRef}
+                  returnKeyType="done"
+                  textContentType="password"
+                  autoComplete="password"
+                  onSubmitEditing={handleSignInPress}
                   onFocus={onInFocus}
                 />
-                <View style={styles.flRowSplit}>
-                  <Ul label="Change number" textStyle={styles.fg} onPress={resetPhoneLogin} testID="auth.phoneReset" />
-                  <Ul label="Resend OTP" textStyle={styles.fg} onPress={() => { resendLoginOtp().catch(() => {}); }} testID="auth.phoneResend" />
+                <View style={styles.flRow}>
+                  <Ul
+                    label="Forgot password?"
+                    textStyle={styles.fg}
+                    onPress={() => {
+                      dismissKeyboard();
+                      act('forgot');
+                    }}
+                    testID="auth.forgot"
+                  />
                 </View>
               </>
-            ) : (
-              <View style={styles.flRow}>
-                <Txt style={styles.phoneHint}>Verified via Trusted Device or SMS OTP</Txt>
-              </View>
-            )
-          ) : (
-            <>
-              <AuthField id="inPw" label="Password" secure up={false} onFocus={onInFocus} />
-              <View style={styles.flRow}>
-                <Ul label="Forgot password?" textStyle={styles.fg} onPress={() => act('forgot')} testID="auth.forgot" />
-              </View>
-            </>
-          )}
-        </FormIn>
+            )}
+          </FormIn>
+        </View>
+        <Animated.View style={[styles.penRow, wiggle, authBusy && styles.ctaBusy]} pointerEvents={authBusy ? 'none' : 'auto'}>
+          <PenCTA
+            label={inLabel}
+            onPress={authBusy ? undefined : handleSignInPress}
+            accessibilityLabel={inLabel}
+            testID="auth.signin"
+          />
+          {authBusy ? (
+            <View style={styles.ctaSpin} pointerEvents="none">
+              <Txt style={styles.ctaSpinT}>…</Txt>
+            </View>
+          ) : null}
+        </Animated.View>
+        <Foot up={false} sab={sab} busy={authBusy} />
+        <Animated.View style={kbSpacerStyle} />
       </View>
-      <Animated.View style={[styles.penRow, wiggle]}>
-        <PenCTA
-          label={isPhoneLogin ? (loginPhoneStep === 'otp' ? 'Verify & Sign in' : 'Continue with OTP') : 'Sign in'}
-          onPress={() => act('signin')}
-          testID="auth.signin"
-        />
-      </Animated.View>
-      <Foot up={false} sab={sab} />
-      <Animated.View style={kbSpacerStyle} />
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 
   const upBody = (
-    <ScrollView
+    <KeyboardAwareScrollView
+      bottomOffset={24}
       ref={upScrollRef}
       style={styles.fill}
       contentContainerStyle={[styles.wrapUp, { paddingTop: sat + 4 }]}
       showsVerticalScrollIndicator={false}
-      keyboardDismissMode="interactive"
+      keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled">
-      <View style={styles.letterUp}>
-        <View style={styles.upBar}>
-          <Pressable onPress={() => act('authTab:in')} style={styles.upBack} accessibilityLabel="Back to sign in" testID="auth.back">
-            <Icon name="back" color={C.ink} />
-          </Pressable>
-          <View style={styles.upHero}>
-            <View style={styles.upLogo}>
-              <Logo size={36} />
+      <View style={styles.dismissWrap}>
+        <View style={styles.letterUp}>
+          <View style={styles.upBar}>
+            <Pressable
+              onPress={() => switchTab('in')}
+              style={styles.upBack}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Back to sign in"
+              testID="auth.back">
+              <Icon name="back" color={C.ink} />
+            </Pressable>
+            <View style={styles.upHero}>
+              <View style={styles.upLogo}>
+                <Logo size={36} />
+              </View>
+              <Txt style={styles.upB}>PrepAssist</Txt>
+              <Txt style={styles.upSmall}>Civil Services · 2027</Txt>
             </View>
-            <Txt style={styles.upB}>PrepAssist</Txt>
-            <Txt style={styles.upSmall}>Civil Services · 2027</Txt>
+          </View>
+          <Txt style={[styles.ltK, styles.ltKUp]}>Aspirant’s register · CSE 2027</Txt>
+          <Txt style={[styles.ltT, styles.ltTUp]}>Create your account</Txt>
+          <View
+            onLayout={e => {
+              upFormY.current = e.nativeEvent.layout.y;
+            }}>
+            <FormIn key={`${shown}.${formIn}`} style={styles.formUp}>
+              <View
+                onLayout={e => {
+                  upFieldY.current.upName = e.nativeEvent.layout.y;
+                }}>
+                <AuthField
+                  id="upName"
+                  label="Full name"
+                  up
+                  inputRef={nameRef}
+                  returnKeyType="next"
+                  textContentType="name"
+                  autoComplete="name"
+                  onSubmitEditing={() => upPhoneRef.current?.focus()}
+                  onFocus={() => onUpFocus('upName')}
+                />
+              </View>
+              <View
+                onLayout={e => {
+                  upFieldY.current.upPhone = e.nativeEvent.layout.y;
+                }}>
+                <AuthField
+                  id="upPhone"
+                  label="Phone number"
+                  prefix="+91"
+                  placeholder="Phone number"
+                  up
+                  inputRef={upPhoneRef}
+                  keyboardType="phone-pad"
+                  returnKeyType="next"
+                  textContentType="telephoneNumber"
+                  autoComplete="tel"
+                  onSubmitEditing={() => upEmailRef.current?.focus()}
+                  onFocus={() => onUpFocus('upPhone')}
+                  onBlur={() => {
+                    checkSignupIdentifierAvailability('upPhone').catch(() => {});
+                  }}
+                />
+              </View>
+              <View
+                onLayout={e => {
+                  upFieldY.current.upEmail = e.nativeEvent.layout.y;
+                }}>
+                <AuthField
+                  id="upEmail"
+                  label="Email"
+                  up
+                  inputRef={upEmailRef}
+                  keyboardType="email-address"
+                  returnKeyType="next"
+                  textContentType="emailAddress"
+                  autoComplete="email"
+                  onSubmitEditing={() => upPwRef.current?.focus()}
+                  onFocus={() => onUpFocus('upEmail')}
+                  onBlur={() => {
+                    checkSignupIdentifierAvailability('upEmail').catch(() => {});
+                  }}
+                />
+              </View>
+              <View
+                onLayout={e => {
+                  upFieldY.current.upPw = e.nativeEvent.layout.y;
+                }}>
+                <AuthField
+                  id="upPw"
+                  label="Password"
+                  secure
+                  up
+                  inputRef={upPwRef}
+                  returnKeyType="next"
+                  textContentType="newPassword"
+                  onSubmitEditing={() => upPw2Ref.current?.focus()}
+                  onFocus={() => onUpFocus('upPw')}
+                />
+              </View>
+              <View
+                onLayout={e => {
+                  upFieldY.current.upPw2 = e.nativeEvent.layout.y;
+                }}>
+                <AuthField
+                  id="upPw2"
+                  label="Confirm password"
+                  secure
+                  up
+                  inputRef={upPw2Ref}
+                  returnKeyType="done"
+                  textContentType="newPassword"
+                  onSubmitEditing={handleSignUpPress}
+                  onFocus={() => onUpFocus('upPw2')}
+                />
+              </View>
+              <View style={styles.upAlt}>
+                <Txt style={styles.upAltT}>Already registered? </Txt>
+                <Ul label="Sign in" textStyle={styles.upAltA} onPress={() => switchTab('in')} testID="auth.upAlt" />
+              </View>
+              <Animated.View style={[styles.btnUp, wiggle, authBusy && styles.ctaBusy]} pointerEvents={authBusy ? 'none' : 'auto'}>
+                <PenCTA
+                  label={authBusy ? 'Creating account…' : 'Create account'}
+                  onPress={authBusy ? undefined : handleSignUpPress}
+                  accessibilityLabel={authBusy ? 'Creating account' : 'Create account'}
+                  testID="auth.signup"
+                />
+                {authBusy ? (
+                  <View style={styles.ctaSpin} pointerEvents="none">
+                    <Txt style={styles.ctaSpinT}>…</Txt>
+                  </View>
+                ) : null}
+              </Animated.View>
+            </FormIn>
           </View>
         </View>
-        <Txt style={[styles.ltK, styles.ltKUp]}>Aspirant’s register · CSE 2027</Txt>
-        <Txt style={[styles.ltT, styles.ltTUp]}>Create your account</Txt>
-        <View
-          onLayout={e => {
-            upFormY.current = e.nativeEvent.layout.y;
-          }}>
-          <FormIn key={`${shown}.${formIn}`} style={styles.formUp}>
-            <View
-              onLayout={e => {
-                upFieldY.current.upName = e.nativeEvent.layout.y;
-              }}>
-              <AuthField id="upName" label="Full name" up inputRef={nameRef} onFocus={() => onUpFocus('upName')} />
-            </View>
-            <View
-              onLayout={e => {
-                upFieldY.current.upPhone = e.nativeEvent.layout.y;
-              }}>
-              <AuthField
-                id="upPhone"
-                label="Phone number"
-                prefix="+91"
-                placeholder="Phone number"
-                up
-                keyboardType="phone-pad"
-                onFocus={() => onUpFocus('upPhone')}
-                onBlur={() => {
-                  checkSignupIdentifierAvailability('upPhone').catch(() => {});
-                }}
-              />
-            </View>
-            <View
-              onLayout={e => {
-                upFieldY.current.upEmail = e.nativeEvent.layout.y;
-              }}>
-              <AuthField
-                id="upEmail"
-                label="Email"
-                up
-                keyboardType="email-address"
-                onFocus={() => onUpFocus('upEmail')}
-                onBlur={() => {
-                  checkSignupIdentifierAvailability('upEmail').catch(() => {});
-                }}
-              />
-            </View>
-            <View
-              onLayout={e => {
-                upFieldY.current.upPw = e.nativeEvent.layout.y;
-              }}>
-              <AuthField id="upPw" label="Password" secure up onFocus={() => onUpFocus('upPw')} />
-            </View>
-            <View
-              onLayout={e => {
-                upFieldY.current.upPw2 = e.nativeEvent.layout.y;
-              }}>
-              <AuthField id="upPw2" label="Confirm password" secure up onFocus={() => onUpFocus('upPw2')} />
-            </View>
-            <View style={styles.upAlt}>
-              <Txt style={styles.upAltT}>Already registered? </Txt>
-              <Ul label="Sign in" textStyle={styles.upAltA} onPress={() => act('authTab:in')} testID="auth.upAlt" />
-            </View>
-            <Animated.View style={[styles.btnUp, wiggle]}>
-              <PenCTA label="Create account" onPress={() => act('signup')} testID="auth.signup" />
-            </Animated.View>
-          </FormIn>
-        </View>
+        <Foot up sab={sab} busy={authBusy} />
+        <Animated.View style={kbSpacerStyle} />
       </View>
-      <Foot up sab={sab} />
-      <Animated.View style={kbSpacerStyle} />
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 
   return (
@@ -570,6 +759,18 @@ function AuthStage(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  dismissWrap: { flexGrow: 1 },
+  ctaBusy: { opacity: 0.72 },
+  ctaSpin: {
+    position: 'absolute',
+    left: 20,
+    top: 0,
+    bottom: 0,
+    justifyContent: 'center',
+  },
+  ctaSpinT: { color: '#FFFFFF', fontSize: 13 },
+  btnDisabled: { opacity: 0.6 },
+  fgOff: { ...font('sans', 600), fontSize: 12.5, lineHeight: 18.125, color: C.faint },
   // #s-auth background (computed rgb(244,247,251)); #s-auth.up{background:#fff!important} (L1121)
   stage: { flex: 1, backgroundColor: '#F4F7FB', overflow: 'hidden' },
   stageUp: { backgroundColor: '#fff' },
@@ -627,7 +828,7 @@ const styles = StyleSheet.create({
   },
   dot: { width: 6, height: 6 },
   dotCore: { ...StyleSheet.absoluteFill, borderRadius: 3, backgroundColor: '#F5A01F' },
-  dotRing: { position: 'absolute' },
+  dotHalo: { position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, borderRadius: 6, backgroundColor: 'rgba(245, 160, 31, 0.25)' },
   // .letter: margin-top 26, white, radius 20, padding 20 18 18, two shadows, colour rgb(42,39,34)
   letter: {
     flexShrink: 0,

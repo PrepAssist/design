@@ -260,3 +260,12 @@ const rn = require('react-native');
 if (rn && rn.Share) {
   rn.Share.share = jest.fn(async () => ({ action: 'sharedAction', activityType: null }));
 }
+
+jest.mock('react-native-keyboard-controller', () => {
+  const React = require('react');
+  const { ScrollView } = require('react-native');
+  return {
+    KeyboardProvider: ({ children }) => children,
+    KeyboardAwareScrollView: React.forwardRef((props, ref) => React.createElement(ScrollView, { ...props, ref })),
+  };
+});

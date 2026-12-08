@@ -6,10 +6,12 @@
 //   h3        Inter Tight 700 22px / 31.9px, letter-spacing -0.55px (-.025em)
 //   .circ     close button, data-act="closeSheet"
 //   .sh-body  padding 0 20px max(24px, --sab), scrolls when the sheet reaches its max height
-import React from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import React, { useCallback, useMemo } from 'react';
+import { StyleSheet, View } from 'react-native';
 import type { ScrollViewProps, StyleProp, ViewStyle } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { closeSheet } from '../navigation/nav';
+import { dismissKeyboard } from '../shell/keyboard';
 import { font } from '../theme/fonts';
 import { palettes } from '../theme/tokens';
 import { Txt } from '../theme/Txt';
@@ -46,12 +48,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     paddingTop: 8,
     paddingHorizontal: 20,
     paddingBottom: 10,
     flexShrink: 0,
   },
   h3: {
+    flexShrink: 1,
+    minWidth: 0,
     ...font('serif', 700),
     fontSize: 22,
     lineHeight: 31.9,
@@ -81,6 +86,14 @@ export function SheetFrame({
   testID,
 }: SheetFrameProps): React.JSX.Element {
   const { sab } = useInsets();
+  const handleClose = useCallback(() => {
+    dismissKeyboard();
+    onClose();
+  }, [onClose]);
+  const contentStyle = useMemo(
+    () => [styles.bodyContent, { paddingBottom: Math.max(24, sab + 14) }, bodyStyle],
+    [sab, bodyStyle],
+  );
   return (
     <>
       <SheetGrab color={grabColor} />
@@ -88,17 +101,19 @@ export function SheetFrame({
         <Txt style={styles.h3} testID={testID ? `${testID}.title` : undefined}>
           {title}
         </Txt>
-        <Circ icon="close" label="Close" onPress={onClose} testID={testID ? `${testID}.close` : undefined} />
+        <Circ icon="close" label="Close" onPress={handleClose} testID={testID ? `${testID}.close` : undefined} />
       </View>
-      <ScrollView
+      <KeyboardAwareScrollView
+        bottomOffset={24}
         showsVerticalScrollIndicator={false}
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         {...scrollProps}
         style={styles.body}
-        contentContainerStyle={[styles.bodyContent, { paddingBottom: sab ? sab + 14 : 24 }, bodyStyle]}
+        contentContainerStyle={contentStyle}
         testID={testID ? `${testID}.body` : undefined}>
         {children}
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </>
   );
 }

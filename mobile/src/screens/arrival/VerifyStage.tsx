@@ -5,8 +5,8 @@
 // Source: PrepAssist.html L1167-L1191 (VERIFY v2: .vf2, .vf2-main, .vf-ill and its keyframes, .vf2-t, .vf2-p, .vf2-links)
 // Values from reference/android stage-verify, stage-verify-resent, stage-verify-verified.
 import React, { useEffect, useRef } from 'react';
-import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
-import type { ScrollViewInstance } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { KeyboardAwareScrollView, type KeyboardAwareScrollViewRef } from 'react-native-keyboard-controller';
 import Animated, {
   Easing,
   cancelAnimation,
@@ -20,13 +20,15 @@ import Animated, {
 import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { act } from '../../actions';
 import { PenCTA } from '../../components';
+import { auth } from '../../services/firebase';
 import { useTransition } from '../../shell/anim';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { setS, useStore } from '../../store';
 import { font, palettes, useInsets } from '../../theme';
 import { Txt } from '../../theme/Txt';
 import {
   formatPhoneE164,
-  resendSignupEmailOtp,
+  resend,
   resendSignupPhoneOtp,
   verifySignupEmailOtp,
   verifySignupPhoneOtp,
@@ -155,7 +157,7 @@ function Illustration({ done, run }: { done: boolean; run: number }): React.JSX.
 function VerifyStage(): React.JSX.Element {
   const { sat, sab } = useInsets();
   const done = useStore(s => s.vfDone);
-  const email = useStore(s => s.user.email || s.authF.upEmail || s.authF.inEmail);
+  const email = useStore(s => s.user.email || s.authF.upEmail || s.authF.inEmail) || auth.currentUser?.email || '';
   const signupPhone = useStore(s => s.signupPhone);
   const upPhone = useStore(s => s.authF.upPhone);
   const mePhone = useStore(s => s.me.phone);
@@ -164,37 +166,53 @@ function VerifyStage(): React.JSX.Element {
   const signupOtp = useStore(s => s.signupOtp);
   const signupEmailVerified = useStore(s => s.signupEmailVerified);
   const signupEmailOtp = useStore(s => s.signupEmailOtp);
+  const resendN = useStore(s => s.resendN);
+  const smsResendN = useStore(s => s.smsResendN);
+  const authBusy = useStore(s => s.authBusy);
+  const verifyErr = useStore(s => s.verifyErr);
   const resolvedPhone =
     signupPhone ||
     (upPhone && upPhone.replace(/\D/g, '').length >= 10 ? formatPhoneE164(upPhone) : '') ||
     (mePhone && mePhone.replace(/\D/g, '').length >= 10 ? formatPhoneE164(mePhone) : '');
   // CSS animations restart when the stage is shown again
   const run = useStore(s => (s.stage === 'verify' ? s.stageShown : -1));
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollRef = useRef<KeyboardAwareScrollViewRef>(null);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    let scrollT: ReturnType<typeof setTimeout> | undefined;
     const showSub = Keyboard.addListener(showEvent, () => {
-      setTimeout(() => {
+      if (scrollT) clearTimeout(scrollT);
+      scrollT = setTimeout(() => {
+        scrollT = undefined;
         scrollRef.current?.scrollToEnd({ animated: true });
       }, 80);
     });
     return () => {
+      if (scrollT) clearTimeout(scrollT);
       showSub.remove();
     };
   }, []);
 
+  const handleComplete = () => {
+    if (authBusy) return;
+    dismissKeyboard();
+    act('verified');
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.stage}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       testID="verify">
       <View style={[styles.vf2, { paddingTop: sat + 14, paddingBottom: sab + 20 }]}>
-        <ScrollView
+        <KeyboardAwareScrollView
+          bottomOffset={24}
           ref={scrollRef}
           style={styles.scroll}
           contentContainerStyle={styles.main}
           showsVerticalScrollIndicator={false}
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled">
           <Illustration done={done} run={run} />
           <Txt style={styles.t}>{done ? 'Account verified' : 'Verify your account'}</Txt>
@@ -207,50 +225,96 @@ function VerifyStage(): React.JSX.Element {
                   ? 'Enter the 6-digit OTP codes sent to your email and mobile'
                   : 'Enter the 6-digit OTP code sent to your email'}
               </Txt>
+              {verifyErr ? (
+                <Txt style={styles.errTxt} testID="verify.error">
+                  {verifyErr}
+                </Txt>
+              ) : null}
               <View style={styles.smsBox}>
                 {signupEmailVerified ? (
-                  <Txt style={styles.smsOk} testID="verify.emailVerified">
+                  <Txt style={styles.smsOk} numberOfLines={1} ellipsizeMode="tail" testID="verify.emailVerified">
                     {`✓ Email ${email} verified`}
                   </Txt>
                 ) : (
                   <>
-                    <Txt style={styles.smsLbl}>{`Email OTP sent to ${email}`}</Txt>
+                    <Txt style={styles.smsLbl} numberOfLines={1} ellipsizeMode="tail">
+                      {`Email OTP sent to ${email}`}
+                    </Txt>
                     <View style={styles.smsRow}>
                       <TextInput
                         style={styles.smsInput}
                         value={signupEmailOtp}
-                        onChangeText={v => setS({ signupEmailOtp: v.replace(/\D/g, '').slice(0, 6) })}
+                        onChangeText={v =>
+                          setS({
+                            signupEmailOtp: v.replace(/\D/g, '').slice(0, 6),
+                            verifyErr: '',
+                          })
+                        }
                         placeholder="6-digit Email OTP"
                         placeholderTextColor="#8A909B"
                         keyboardType="number-pad"
+                        returnKeyType="done"
+                        textContentType="oneTimeCode"
+                        autoComplete="one-time-code"
+                        onSubmitEditing={() => {
+                          if (authBusy) return;
+                          dismissKeyboard();
+                          verifySignupEmailOtp().catch(() => { });
+                        }}
                         maxLength={6}
+                        allowFontScaling={false}
                         testID="verify.emailOtp"
                       />
                       <Pressable
-                        style={styles.smsBtn}
-                        onPress={() => { verifySignupEmailOtp().catch(() => { }); }}
+                        style={[styles.smsBtn, authBusy && styles.btnOff]}
+                        disabled={authBusy}
+                        hitSlop={6}
+                        onPress={() => {
+                          dismissKeyboard();
+                          verifySignupEmailOtp().catch(() => { });
+                        }}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: authBusy }}
                         testID="verify.emailVerify">
                         <Txt style={styles.smsBtnT}>Verify</Txt>
                       </Pressable>
                     </View>
-                    <Ul
-                      label="Resend Email OTP"
-                      textStyle={styles.smsResend}
-                      onPress={() => { resendSignupEmailOtp().catch(() => { }); }}
-                      testID="verify.emailResend"
-                    />
+                    <View style={styles.resendRow}>
+                      <Ul
+                        label={resendN > 0 ? `Resend Email OTP in ${resendN}s` : 'Resend Email OTP'}
+                        textStyle={resendN > 0 ? styles.smsResendOff : styles.smsResend}
+                        noLine={resendN > 0}
+                        disabled={resendN > 0 || authBusy}
+                        onPress={() => {
+                          dismissKeyboard();
+                          resend();
+                        }}
+                        testID="verify.emailResend"
+                      />
+                      <Txt style={styles.dot}>·</Txt>
+                      <Ul
+                        label="Change email"
+                        textStyle={styles.smsResend}
+                        disabled={authBusy}
+                        onPress={() => {
+                          dismissKeyboard();
+                          act('changeEmail');
+                        }}
+                        testID="verify.changeEmail"
+                      />
+                    </View>
                   </>
                 )}
               </View>
               {resolvedPhone ? (
                 <View style={styles.smsBox}>
                   {signupPhoneVerified ? (
-                    <Txt style={styles.smsOk} testID="verify.phoneVerified">
+                    <Txt style={styles.smsOk} numberOfLines={1} ellipsizeMode="tail" testID="verify.phoneVerified">
                       {`✓ Mobile ${resolvedPhone} verified`}
                     </Txt>
                   ) : (
                     <>
-                      <Txt style={styles.smsLbl}>
+                      <Txt style={styles.smsLbl} numberOfLines={2} ellipsizeMode="tail">
                         {signupVerificationId
                           ? `SMS OTP sent to ${resolvedPhone}`
                           : `SMS OTP not sent yet to ${resolvedPhone} — tap Resend SMS OTP`}
@@ -259,24 +323,50 @@ function VerifyStage(): React.JSX.Element {
                         <TextInput
                           style={styles.smsInput}
                           value={signupOtp}
-                          onChangeText={v => setS({ signupOtp: v.replace(/\D/g, '').slice(0, 6) })}
+                          onChangeText={v =>
+                            setS({
+                              signupOtp: v.replace(/\D/g, '').slice(0, 6),
+                              verifyErr: '',
+                            })
+                          }
                           placeholder="6-digit SMS OTP"
                           placeholderTextColor="#8A909B"
                           keyboardType="number-pad"
+                          returnKeyType="done"
+                          textContentType="oneTimeCode"
+                          autoComplete="sms-otp"
+                          onSubmitEditing={() => {
+                            if (authBusy) return;
+                            dismissKeyboard();
+                            verifySignupPhoneOtp().catch(() => { });
+                          }}
                           maxLength={6}
+                          allowFontScaling={false}
                           testID="verify.phoneOtp"
                         />
                         <Pressable
-                          style={styles.smsBtn}
-                          onPress={() => { verifySignupPhoneOtp().catch(() => { }); }}
+                          style={[styles.smsBtn, authBusy && styles.btnOff]}
+                          disabled={authBusy}
+                          hitSlop={6}
+                          onPress={() => {
+                            dismissKeyboard();
+                            verifySignupPhoneOtp().catch(() => { });
+                          }}
+                          accessibilityRole="button"
+                          accessibilityState={{ disabled: authBusy }}
                           testID="verify.phoneVerify">
                           <Txt style={styles.smsBtnT}>Verify</Txt>
                         </Pressable>
                       </View>
                       <Ul
-                        label="Resend SMS OTP"
-                        textStyle={styles.smsResend}
-                        onPress={() => { resendSignupPhoneOtp().catch(() => { }); }}
+                        label={smsResendN > 0 ? `Resend SMS OTP in ${smsResendN}s` : 'Resend SMS OTP'}
+                        textStyle={smsResendN > 0 ? styles.smsResendOff : styles.smsResend}
+                        noLine={smsResendN > 0}
+                        disabled={smsResendN > 0 || authBusy}
+                        onPress={() => {
+                          dismissKeyboard();
+                          resendSignupPhoneOtp().catch(() => { });
+                        }}
                         testID="verify.phoneResend"
                       />
                     </>
@@ -285,16 +375,31 @@ function VerifyStage(): React.JSX.Element {
               ) : null}
             </View>
           )}
-        </ScrollView>
+        </KeyboardAwareScrollView>
         <View>
-          <PenCTA
-            label={done ? 'Opening your desk' : 'Complete & continue'}
-            accessibilityLabel="Complete verification and continue"
-            onPress={() => act('verified')}
-            testID="verify.verified"
-          />
+          <View style={[styles.ctaWrap, authBusy && styles.btnOff]} pointerEvents={authBusy ? 'none' : 'auto'}>
+            <PenCTA
+              label={done ? 'Opening your desk' : authBusy ? 'Verifying…' : 'Complete & continue'}
+              accessibilityLabel="Complete verification and continue"
+              onPress={authBusy ? undefined : handleComplete}
+              testID="verify.verified"
+            />
+            {authBusy ? (
+              <View style={styles.ctaSpin} pointerEvents="none">
+                <Txt style={styles.ctaSpinT}>…</Txt>
+              </View>
+            ) : null}
+          </View>
           <View style={styles.links}>
-            <Ul label="Log out" textStyle={styles.link} onPress={() => act('logout')} testID="verify.logout" />
+            <Ul
+              label="Log out"
+              textStyle={styles.link}
+              onPress={() => {
+                dismissKeyboard();
+                act('logout');
+              }}
+              testID="verify.logout"
+            />
           </View>
         </View>
       </View>
@@ -362,6 +467,7 @@ const styles = StyleSheet.create({
   },
   smsBtn: {
     height: 40,
+    minHeight: 40,
     paddingHorizontal: 16,
     borderRadius: 10,
     backgroundColor: '#1B8AD3',
@@ -370,6 +476,13 @@ const styles = StyleSheet.create({
   },
   smsBtnT: { ...font('sans', 700), fontSize: 13, lineHeight: 17, color: '#FFFFFF' },
   smsResend: { ...font('sans', 600), fontSize: 12, lineHeight: 16, color: '#1B8AD3' },
+  smsResendOff: { ...font('sans', 600), fontSize: 12, lineHeight: 16, color: C.faint },
+  resendRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  errTxt: { ...font('sans', 600), fontSize: 12.5, lineHeight: 17, color: C.bad, textAlign: 'center', marginTop: 8 },
+  btnOff: { opacity: 0.65 },
+  ctaWrap: { position: 'relative' },
+  ctaSpin: { position: 'absolute', left: 20, top: 0, bottom: 0, justifyContent: 'center' },
+  ctaSpinT: { color: '#FFFFFF', fontSize: 13 },
 });
 
 export default VerifyStage;
