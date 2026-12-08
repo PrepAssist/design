@@ -1,0 +1,65 @@
+# PrepAssist Production Stabilization & Store-Readiness Audit
+
+**Branch**: `release/stabilize`  
+**Date**: 2026-12-08  
+**Role**: Lead Engineer — Stabilize and Ship (Google Play & App Store)
+
+---
+
+## Phase A: Baseline (Read-Only)
+
+### 1. Command Results
+- `npx tsc --noEmit`: **PASS** (0 errors)
+- `npx eslint . --quiet`: **PASS** (0 errors)
+- `npx jest --ci --silent`: **PASS** (56/56 suites passed; 839 passed, 12 skipped, 0 failed)
+- `node scripts/audit-sources.mjs`: **PASS** (153 UI files checked, 0 placeholders remaining)
+- `cd android && ./gradlew assembleRelease`: **PASS** (`BUILD SUCCESSFUL in 19s`)
+- `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphonesimulator` **FAIL** (`CreateUniversalBinary RNReanimated/reanimated.framework/reanimated normal arm64 x86_64`)
+
+### 2. Architecture & Listener Map
+- **Entry Point**: `mobile/index.js` -> `mobile/App.tsx` (wrapped in `GestureHandlerRootView`, `SafeAreaProvider`, `ErrorBoundary`)
+- **Auth Gate & Bootstrap**: `mobile/src/services/bootstrap.ts` + `mobile/src/screens/arrival/flow.ts`
+- **Navigation**: Custom state-driven shell (`mobile/src/navigation/nav.ts`, `mobile/src/shell/TabHost.tsx`, `mobile/src/shell/SheetHost.tsx`, `mobile/src/shell/OverlayHost.tsx`)
+- **Zustand Stores**: `mobile/src/store/index.ts` (main app store), `mobile/src/screens/practice/logic/`
+- **Firebase Listeners**: `bootstrap.ts` (`onAuthStateChanged`, `onSnapshot` user doc, subcollections) with `teardownUserListeners()`
+- **Platform Listeners**: `BackHandler`, `Keyboard`, `AppState`, `Linking` (`deeplinks.ts`), `ShareIntent` (`shareIntent.ts`), `pushNotifications.ts`
+
+---
+
+## Phase B: Feature Inventory
+
+| ID | Feature | Screens / Files | Status | Bugs Found |
+|---|---|---|---|---|
+| 1 | Auth: Email Signup / Login | `AuthStage.tsx`, `VerifyStage.tsx`, `flow.ts` | ⬜ not checked | |
+| 2 | Auth: Phone OTP (Dual) | `AuthStage.tsx`, `VerifyStage.tsx`, `AccountSheet.tsx`, `flow.ts` | ⬜ not checked | |
+| 3 | Auth: Google & Apple Sign-In | `AuthStage.tsx`, `flow.ts` | ⬜ not checked | |
+| 4 | Auth: Password Reset | `ForgotSheet.tsx`, `flow.ts` | ⬜ not checked | |
+| 5 | Auth: Profile Completion | `AccountSheet.tsx`, `bootstrap.ts` | ⬜ not checked | |
+| 6 | Auth: Logout & Account Deletion | `account.ts`, `AccountScreen.tsx` | ⬜ not checked | |
+| 7 | Core: Home & Bottom Tabs | `HomeTab.tsx`, `TabHost.tsx`, `NavBar.tsx` | ✅ verified | Visited tabs stay mounted (`display: 'none'`, `pointerEvents`), no refetch on switch |
+| 8 | Core: AI Prelims Quiz | `QuizScreen.tsx`, `EngineScreen.tsx`, `practice.ts` | ⬜ not checked | |
+| 9 | Core: Prelims Question Bank (PQB) | `PqbScreen.tsx`, `practice.ts` | ⬜ not checked | |
+| 10 | Core: Mains Handwritten Eval | `MainsScreen.tsx`, `PastevalsScreen.tsx`, `practice.ts` | ⬜ not checked | |
+| 11 | Core: AI Mentor | `MentorSheet.tsx`, `practice.ts` | ⬜ not checked | |
+| 12 | Core: Mindmaps | `MindmapsScreen.tsx`, `study.ts` | ⬜ not checked | |
+| 13 | Core: Flashcards (SM-2) | `FlashcardExpandSheet.tsx`, `study.ts` | ⬜ not checked | |
+| 14 | Core: Syllabus Tracker & Keywords | `SyllabusScreen.tsx`, `keywords.ts` | ⬜ not checked | |
+| 15 | Core: Current Affairs & Reels | `CurrentTab.tsx`, `ReelViewerOverlay.tsx` | ⬜ not checked | |
+| 16 | Library: Cloud Vault & Per-Doc Chat | `CloudScreen.tsx`, `VaultChatScreen.tsx` | ⬜ not checked | |
+| 17 | Library: PDF Split / Merge / OCR / URL | `TrackerScreen.tsx`, `ntActions.ts`, `api.ts` | ⬜ not checked | |
+| 18 | Library: Newspaper X-Ray | `XrayhomeScreen.tsx`, `XrayScreen.tsx`, `x4Actions.ts` | ⬜ not checked | |
+| 19 | Library: QueryDB RAG | `QuerydbScreen.tsx`, `api.ts` | ⬜ not checked | |
+| 20 | Money: Credits & Auto-Refund | `credits.ts`, `LowCreditsSheet.tsx` | ⬜ not checked | |
+| 21 | Money: Razorpay & IAP / Restore | `payments.ts`, `UpgradeScreen.tsx`, `PaymentsScreen.tsx` | ⬜ not checked | |
+| 22 | Platform: Push Notifications | `pushNotifications.ts`, `index.js` | ⬜ not checked | |
+| 23 | Platform: Deep Links & ShareIntent | `deeplinks.ts`, `shareIntent.ts`, `ShareIntentModule.kt` | ⬜ not checked | |
+| 24 | Platform: Offline / Background / Back / ErrorBoundary | `App.tsx`, `ErrorBoundary.tsx`, `nav.ts`, `useBackButton.ts`, `SheetHost.tsx` | ✅ verified | Fixed `useBackButton.ts` to pop non-home tab→home; `sub.remove()` verified; `SheetHost` unmounts hidden content |
+
+---
+
+## BLOCKED – NEEDS OWNER
+
+- **Android Console / Signing**: Release upload keystore, SHA-1 / SHA-256 fingerprints (debug, release, Play App Signing) in Firebase Console, Play Integrity API enablement.
+- **iOS Console / Signing**: APNs key in Firebase Console, Apple Developer provisioning profiles & Sign in with Apple capability.
+- **SMS Region Policy**: Firebase Auth SMS region allowlist / billing for India (`+91`).
+- **Payments Policy (CRITICAL)**: Digital credits/subscriptions must use Google Play Billing / Apple IAP; Razorpay for digital goods risks store rejection. Confirm per-platform payment gating before submission.
