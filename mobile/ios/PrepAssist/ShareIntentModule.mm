@@ -50,8 +50,10 @@ RCT_EXPORT_MODULE();
   [[NSUserDefaults standardUserDefaults] setObject:payload forKey:kSharedDataKey];
   [[NSUserDefaults standardUserDefaults] synchronize];
 
-  if (sharedInstance && sharedInstance->hasListeners) {
-    [sharedInstance sendEventWithName:@"onShareIntentReceived" body:payload];
+  ShareIntentModule *strongInstance = sharedInstance;
+  if (!strongInstance) return;
+  if (strongInstance->hasListeners) {
+    [strongInstance sendEventWithName:@"onShareIntentReceived" body:payload];
   }
 }
 

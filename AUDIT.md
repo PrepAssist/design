@@ -14,7 +14,7 @@
 - `npx jest --ci --silent`: **PASS** (56/56 suites passed; 839 passed, 12 skipped, 0 failed)
 - `node scripts/audit-sources.mjs`: **PASS** (153 UI files checked, 0 placeholders remaining)
 - `cd android && ./gradlew assembleRelease`: **PASS** (`BUILD SUCCESSFUL in 19s`)
-- `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphoneos -archivePath build/PrepAssist.xcarchive archive CODE_SIGNING_ALLOWED=NO` **FAIL** (`CompileC ShareIntentModule.mm` failed; all Pods including `RNReanimated` compiled)
+- `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphoneos -archivePath build/PrepAssist.xcarchive archive CODE_SIGNING_ALLOWED=NO` **ARCHIVE SUCCEEDED** (after `ShareIntentModule.mm` strong-pointer + `if (!strongInstance) return;` fix)
 
 ### 2. Architecture & Listener Map
 - **Entry Point**: `mobile/index.js` -> `mobile/App.tsx` (wrapped in `GestureHandlerRootView`, `SafeAreaProvider`, `ErrorBoundary`)
