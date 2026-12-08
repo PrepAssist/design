@@ -20,6 +20,7 @@ import React, { useEffect, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import type { LayoutChangeEvent, ScrollViewInstance } from 'react-native';
 import Animated, {
+  cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -30,6 +31,8 @@ import Animated, {
 import Svg, { Path } from 'react-native-svg';
 import { act } from '../../actions';
 import { Circ, Icon, SheetGrab } from '../../components';
+import { toast } from '../../navigation/nav';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { easeCss } from '../../shell/anim';
 import { useStore, setS } from '../../store';
 import { font, fontPx, palettes, Txt, useInsets, useTheme } from '../../theme';
@@ -124,6 +127,7 @@ function Dot({ delay, color }: { delay: number; color: string }): React.JSX.Elem
       delay,
       withRepeat(withSequence(withTiming(1, { duration: 500, easing: easeCss }), withTiming(0, { duration: 500, easing: easeCss })), -1),
     );
+    return () => cancelAnimation(v);
   }, [v, delay]);
   const st = useAnimatedStyle(() => ({ opacity: 0.25 + 0.75 * v.value, transform: [{ translateY: -3 * v.value }] }));
   return <Animated.View style={[s.dot, { backgroundColor: color }, st]} />;
@@ -133,7 +137,7 @@ function Intro({ c, first, brand }: { c: MentorCtx; first: string; brand: string
   return (
     <View>
       <Txt style={s.h4}>
-        {`Hi ${first}. I can see you’re on `}
+        {`Hi${first ? ` ${first}` : ''}. I can see you’re on `}
         <Txt style={{ color: brand }}>{c.label.split(' · ')[0].toLowerCase()}</Txt>
         {' — what would help right now?'}
       </Txt>
@@ -257,7 +261,17 @@ function MentorSheet(): React.JSX.Element | null {
         </ScrollView>
       ) : null}
       <View style={[s.inRow, { paddingBottom: Math.max(14, sab) }]}>
-        <Pressable style={s.mic} onPress={() => act('toast:Listening… (voice input demo)')} accessibilityLabel="Voice" testID="sheet.mentor.mic">
+        <Pressable
+          style={s.mic}
+          onPress={() => {
+            if (isLiveSession() && !isDemoHarnessMode()) {
+              toast('Type your UPSC question below', null);
+            } else {
+              act('toast:Listening… (voice input demo)');
+            }
+          }}
+          accessibilityLabel="Voice"
+          testID="sheet.mentor.mic">
           <Icon name="mic" color={C.muted} />
         </Pressable>
         <TextInput

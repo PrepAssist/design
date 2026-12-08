@@ -29,6 +29,7 @@ export interface TabScrollProps {
   scrollEventThrottle: number;
   /** .scroll{scrollbar-width:none} (L76-L77) */
   showsVerticalScrollIndicator: false;
+  keyboardShouldPersistTaps: 'handled';
 }
 
 /**
@@ -58,7 +59,13 @@ export function useTabScroll(tab: TabId): TabScrollProps {
     [state],
   );
   return useMemo(
-    () => ({ ref, onScroll, scrollEventThrottle: 16, showsVerticalScrollIndicator: false as const }),
+    () => ({
+      ref,
+      onScroll,
+      scrollEventThrottle: 64,
+      showsVerticalScrollIndicator: false as const,
+      keyboardShouldPersistTaps: 'handled' as const,
+    }),
     [ref, onScroll],
   );
 }

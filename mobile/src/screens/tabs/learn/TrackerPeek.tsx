@@ -16,34 +16,31 @@
 //               span 32 radius 10 --fc, shadow 0 8 14 -8 --fc, learn 16 #fff; b Inter 700 13/18.85 margin-top 10 nowrap; small 11/15.95 #8A93A0 margin-top 1;
 //               em absolute right 10 top 10, 20 high min 22, radius 10, #1FA463, ring 2 #fff, Inter 800 10.5 #fff;
 //               .add transparent, ring inset 1.5 #D5DCE5, span #EEF1F6 plus #5B6472
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import { doc, setDoc } from 'firebase/firestore';
 import Svg, { Rect } from 'react-native-svg';
 import { act } from '../../../actions';
 import { Icon } from '../../../components';
 import { OPT_C } from '../../../data';
-import { easeCss } from '../../../shell/anim';
-import { useStore } from '../../../store';
+import { db } from '../../../services/firebase';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import { setS, useStore } from '../../../store';
 import { font, Txt } from '../../../theme';
 import { mix, notesOf, ntPeek, upsOf } from './learnLogic';
 
 const INK = '#14161C';
 
-/** .lt-top em::before: 6 px dot, box-shadow 0 0 0 3px rgba(124,240,168,.25), dpu 2s (70 %: 0 0 0 8px transparent; 100 %: 0 0 0 0 transparent) */
+/** .lt-top em::before: 6 px dot with static soft halo ring. */
 function LiveDot(): React.JSX.Element {
-  const p = useSharedValue(0);
-  useEffect(() => {
-    p.value = withRepeat(withSequence(withTiming(0, { duration: 0 }), withTiming(1, { duration: 1400, easing: easeCss }), withTiming(2, { duration: 600, easing: easeCss })), -1);
-  }, [p]);
-  const ring = useAnimatedStyle(() => {
-    const spread = p.value <= 1 ? 3 + 5 * p.value : 8 * (2 - p.value);
-    const a = p.value <= 1 ? 0.25 * (1 - p.value) : 0;
-    return { width: 6 + 2 * spread, height: 6 + 2 * spread, borderRadius: 3 + spread, left: -spread, top: -spread, backgroundColor: `rgba(124,240,168,${a})` };
-  });
   return (
     <View style={styles.dot}>
-      <Animated.View style={[styles.dotRing, ring]} />
+      <View
+        style={[
+          styles.dotRing,
+          { width: 12, height: 12, borderRadius: 6, left: -3, top: -3, backgroundColor: 'rgba(124,240,168,0.25)' },
+        ]}
+      />
       <View style={styles.dotCore} />
     </View>
   );
@@ -66,6 +63,8 @@ export function TrackerPeek(): React.JSX.Element {
   const nt = useStore(s => s.NT);
   const folders = useStore(s => s.FOLDERS);
   const optional = useStore(s => s.optional);
+  const subjectViewedAt = useStore(s => s.subjectViewedAt);
+  const live = isLiveSession() && !isDemoHarnessMode();
   const P = ntPeek(nt, folders);
   const T = P.total;
   const fl: (readonly string[])[] = [...folders, ...(optional ? [[optional, OPT_C, 'opt:' + optional]] : [])];
@@ -141,10 +140,26 @@ export function TrackerPeek(): React.JSX.Element {
       ) : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.foldsScroll} contentContainerStyle={styles.folds}>
         {fl.map(([n, c, k]) => {
-          const u = upsOf(nt, k);
+          const viewedAt = live ? (subjectViewedAt[n] || subjectViewedAt[k] || 0) : 0;
+          const u = upsOf(nt, k, viewedAt || undefined);
           const cnt = notesOf(nt, k).length;
           return (
-            <Pressable key={k} style={styles.fold} onPress={() => act('push:folder:' + n)} testID={`learn.folder.${k}`}>
+            <Pressable
+              key={k}
+              style={styles.fold}
+              onPress={() => {
+                if (live) {
+                  const ts = Date.now();
+                  setS(s => ({ subjectViewedAt: { ...s.subjectViewedAt, [n]: ts, [k]: ts } }));
+                  const uid = getCurrentUid();
+                  if (uid) {
+                    setDoc(doc(db, 'users', uid), { subjectViewedAt: { [n]: ts } }, { merge: true }).catch(() => {});
+                  }
+                }
+                act('push:folder:' + n);
+              }}
+              testID={`learn.folder.${k}`}
+            >
               <View style={[styles.foldI, { backgroundColor: c, boxShadow: `0px 8px 14px -8px ${c}` }]}>
                 <Icon name="learn" size={16} color="#fff" />
               </View>

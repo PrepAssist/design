@@ -15,7 +15,7 @@
 //   .cc-sel    row centred, gap 12, margin-top 14, padding 12 14, radius 14, #F5F7FA; tile 36 radius 10 #14304F ic #FFD27A;
 //              small Inter 700 10.5px / 15.225px .84px uppercase #9AA3AF; b Inter 700 13.5px / 19.575px #14161C margin-top 1;
 //              em Inter 700 11.5px / 16.675px #1B8AD3
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon, SheetGrab } from '../../components';
@@ -25,6 +25,7 @@ import type { SheetProps } from '../../navigation/routes';
 import { addD, fmtLong } from '../../screens/study/common/current';
 import { calModel, storyCount } from '../../screens/study/maps/mapsLogic';
 import type { CalCell } from '../../screens/study/maps/mapsLogic';
+import { subscribeLiveHydration } from '../../services/bootstrap';
 import { useStore } from '../../store';
 import { font, Txt, useInsets } from '../../theme';
 
@@ -100,6 +101,8 @@ function EditionCalendarSheet(_props: SheetProps): React.JSX.Element {
   const view = useStore(s => s.caView);
   const sel = useStore(s => s.caTmp);
   const { sab } = useInsets();
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
   const TODAY = today();
   const cal = calModel(view, sel, TODAY);
   // leading blanks + days + trailing blanks, in rows of 7 (the grid's auto rows)

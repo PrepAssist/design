@@ -5,6 +5,7 @@
 import { useEffect } from 'react';
 import { BackHandler } from 'react-native';
 import { act } from '../actions';
+import { isProfileLocked } from '../navigation/nav';
 import { getS } from '../store';
 
 export function useBackButton(): void {
@@ -12,7 +13,14 @@ export function useBackButton(): void {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       const s = getS();
       if (s.sheet.on) {
+        if (s.sheet.key === 'account' && isProfileLocked()) {
+          return false;
+        }
         act('closeSheet');
+        return true;
+      }
+      if (s.reel.on) {
+        act('reelClose');
         return true;
       }
       if (s.stack.length) {

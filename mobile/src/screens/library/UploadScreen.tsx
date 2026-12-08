@@ -1,26 +1,113 @@
 // Source: PrepAssist.html L7918-L7930 (VIEWS.upload)
 // Source: PrepAssist.html L4280-L4320 (.up2-stage, .up2-src, .up2-tags, .up2-prog, .tl-drop)
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon } from '../../components';
+import { openSheet, push } from '../../navigation/nav';
 import type { ViewDef } from '../../navigation/routes';
-import { upTagAdd, vaultMB } from './vault/vlActions';
+import { getLiveCloudNotesMap, subscribeLiveHydration } from '../../services/bootstrap';
+import { formatBytes, getCloudNoteWeight } from '../../services/cloud_notes';
+import { formatNoteTitle } from '../../services/normalize-content';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import {
+  cancelUploadWorkflow,
+  consumeVaultShareIntent,
+  getLiveVaultStorageLimitBytes,
+  getLiveVaultUsedBytes,
+  getVaultUploadStatus,
+  resetUploadWorkflow,
+  retryUploadWorkflow,
+  subscribeVaultUploadStatus,
+  upTagAdd,
+  vaultMB,
+} from './vault/vlActions';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { TlHero } from './parts';
 
 function UploadScreen(): React.JSX.Element {
   const up = useStore(s => s.up);
+  const me = useStore(s => s.me);
   const DOCS = useStore(s => s.DOCS);
   const FOLDERS = useStore(s => s.FOLDERS);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const vaultLocked = live && !me.isUnlimitedStorage && getLiveVaultStorageLimitBytes(me) <= 0;
   const [tagInput, setTagInput] = useState('');
+  const [showDiag, setShowDiag] = useState(false);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    if (!live) return;
+    consumeVaultShareIntent();
+    const unsubHydration = subscribeLiveHydration(() => setTick(t => t + 1));
+    const unsubUpload = subscribeVaultUploadStatus(() => setTick(t => t + 1));
+    return () => {
+      unsubHydration();
+      unsubUpload();
+    };
+  }, [live]);
+
+  const uploadStatus = getVaultUploadStatus();
+
+  const liveUsedBytes = useMemo(() => {
+    void tick;
+    return live ? getLiveVaultUsedBytes() : 0;
+  }, [live, tick]);
+  const liveUsedMb = liveUsedBytes / (1024 * 1024);
+  const usedLabel = live
+    ? liveUsedMb >= 1024
+      ? `${(liveUsedMb / 1024).toFixed(1)} GB`
+      : liveUsedMb > 0 && liveUsedMb < 1
+        ? `${liveUsedMb.toFixed(1)} MB`
+        : `${liveUsedMb.toFixed(0)} MB`
+    : `${vaultMB(DOCS).toFixed(0)} MB`;
+
+  const liveRawFiles = useMemo(() => {
+    void tick;
+    return live
+      ? Object.values(getLiveCloudNotesMap() || {})
+          .filter(n => Boolean(n.isStaged || n.type === 'file'))
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+          .slice(0, 3)
+          .map(n => {
+            const lowerTitle = (n.title || '').toLowerCase();
+            const lowerUrl = (n.fileUrl || '').toLowerCase();
+            const isImg = /\.(jpg|jpeg|png|webp|heic)$/.test(lowerTitle) || /\.(jpg|jpeg|png|webp|heic)$/.test(lowerUrl);
+            const kind = isImg ? 'JPG' : 'PDF';
+            return {
+              t: formatNoteTitle(n.title || 'Uploaded Document'),
+              m: `${kind === 'JPG' ? 'Image' : 'PDF'} · ${formatBytes(getCloudNoteWeight(n), 1)} · ${n.subject || 'Vault'}`,
+              k: kind,
+              inspectArg: n.id || '',
+            };
+          })
+      : [];
+  }, [live, tick]);
+
+  const recentDocs = useMemo(
+    () =>
+      live
+        ? liveRawFiles
+        : DOCS.slice(0, 3).map((d, i) => ({ ...d, inspectArg: `doc:${i}` })),
+    [live, liveRawFiles, DOCS],
+  );
 
   const handleAddTag = (): void => {
     if (!tagInput.trim()) return;
     upTagAdd(tagInput);
     setTagInput('');
   };
+
+  const progLabel = live
+    ? `${uploadStatus.stageLabel}… ${up.prog}%${
+        uploadStatus.pages > 0 || uploadStatus.chunks > 0
+          ? ` · ${uploadStatus.pages} pages · ${uploadStatus.chunks} chunks`
+          : ''
+      }`
+    : up.prog < 100
+      ? `Uploading… ${up.prog}%`
+      : 'Uploaded · indexing for AI';
 
   return (
     <View style={s.page} testID="view.upload">
@@ -32,13 +119,29 @@ function UploadScreen(): React.JSX.Element {
         em="vault"
         sub="Drop PDFs, docs or images — tag them once and every AI tool can read them."
         stats={[
-          ['100 MB', 'max file'],
+          ['32 MB', 'max file'],
           ['8', 'formats'],
-          [`${vaultMB(DOCS).toFixed(0)} MB`, 'used'],
+          [usedLabel, 'used'],
         ]}
       />
 
-      {up.file ? (
+      {vaultLocked ? (
+        <View style={s.lockCard} testID="upload.locked">
+          <View style={s.lockIcon}>
+            <Icon name="lock" size={18} color="#B86E00" />
+          </View>
+          <View style={s.lockBody}>
+            <Txt style={s.lockTitle}>Cloud Vault Locked</Txt>
+            <Txt style={s.lockDesc}>
+              Free and Starter accounts have 0 B Cloud Vault storage. Unlock Cloud Vault (+1 GB) or upgrade to Pro / Ultimate to upload PDFs, scans, and notes.
+            </Txt>
+            <Pressable style={s.lockBtn} onPress={() => push('upgrade', 'topup')} testID="upload.unlock">
+              <Icon name="bolt" size={14} color="#FFFFFF" />
+              <Txt style={s.lockBtnTx}>Unlock Cloud Vault</Txt>
+            </Pressable>
+          </View>
+        </View>
+      ) : up.file ? (
         <View style={s.stage}>
           <View style={s.fileCard}>
             <View style={[s.fileBadge, { backgroundColor: up.file.k === 'JPG' ? '#0E9A8A' : '#E5484D' }]}>
@@ -48,7 +151,7 @@ function UploadScreen(): React.JSX.Element {
               <Txt style={s.fileName} numberOfLines={1}>{up.file.n}</Txt>
               <Txt style={s.fileSub}>{`${up.file.sz} · ready to upload`}</Txt>
             </View>
-            <Pressable style={s.closeBtn} onPress={() => act('upClear')} testID="upload.clear">
+            <Pressable style={s.closeBtn} disabled={up.prog >= 0} onPress={() => act('upClear')} testID="upload.clear">
               <Icon name="close" size={16} color="#7A8494" />
             </Pressable>
           </View>
@@ -98,9 +201,56 @@ function UploadScreen(): React.JSX.Element {
               <View style={s.progTrack}>
                 <View style={[s.progFill, { width: `${Math.max(2, up.prog)}%` }]} />
               </View>
-              <Txt style={s.progTx}>
-                {up.prog < 100 ? `Uploading… ${up.prog}%` : 'Uploaded · indexing for AI'}
-              </Txt>
+              <View style={s.progRow}>
+                <Txt style={s.progTx}>{progLabel}</Txt>
+                {live ? (
+                  <Pressable onPress={cancelUploadWorkflow} style={s.cancelInlineBtn} testID="upload.cancel">
+                    <Txt style={s.cancelInlineTx}>Cancel</Txt>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {live && up.prog < 0 && (uploadStatus.stage === 'failed' || uploadStatus.stage === 'cancelled') ? (
+            <View style={s.diagBox} testID="upload.errorBox">
+              <View style={s.diagHead}>
+                <Icon name="warn" size={14} color="#B42318" />
+                <Txt style={s.diagTitle}>
+                  {uploadStatus.stage === 'cancelled'
+                    ? 'Upload cancelled'
+                    : uploadStatus.retryCount > 0
+                      ? `Upload failed (retry #${uploadStatus.retryCount})`
+                      : 'Upload failed'}
+                </Txt>
+              </View>
+              <Txt style={s.diagMsg}>{uploadStatus.error || uploadStatus.progressMessage}</Txt>
+              <View style={s.diagActions}>
+                <Pressable style={s.retryBtn} onPress={() => { retryUploadWorkflow(); }} testID="upload.retry">
+                  <Icon name="refresh" size={13} color="#FFFFFF" />
+                  <Txt style={s.retryBtnTx}>Retry</Txt>
+                </Pressable>
+                {uploadStatus.diagnostic || uploadStatus.jobId ? (
+                  <Pressable
+                    style={s.diagToggleBtn}
+                    onPress={() => setShowDiag(v => !v)}
+                    testID="upload.diagnostics"
+                  >
+                    <Txt style={s.diagToggleTx}>{showDiag ? 'Hide diagnostics' : 'Diagnostics'}</Txt>
+                  </Pressable>
+                ) : null}
+              </View>
+              {showDiag ? (
+                <Txt style={s.diagCode} testID="upload.diagnosticsText">
+                  {[
+                    uploadStatus.jobId ? `job: ${uploadStatus.jobId}` : '',
+                    uploadStatus.documentId ? `doc: ${uploadStatus.documentId}` : '',
+                    uploadStatus.diagnostic ? `detail: ${uploadStatus.diagnostic}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'No backend diagnostic payload.'}
+                </Txt>
+              ) : null}
             </View>
           ) : null}
 
@@ -121,7 +271,7 @@ function UploadScreen(): React.JSX.Element {
               <Icon name="upload" size={24} color="#F5A01F" />
             </View>
             <Txt style={s.dropB}>Stage a resource</Txt>
-            <Txt style={s.dropSm}>PDF, DOCX, TXT, MD, PNG, JPG, WEBP · up to 100 MB</Txt>
+            <Txt style={s.dropSm}>PDF, DOCX, TXT, MD, PNG, JPG, WEBP · up to 32 MB</Txt>
           </Pressable>
 
           <View style={s.srcRow}>
@@ -135,28 +285,57 @@ function UploadScreen(): React.JSX.Element {
               <Txt style={s.srcB}>Gallery</Txt>
               <Txt style={s.srcSm}>Photos & scans</Txt>
             </Pressable>
-            <Pressable style={s.srcBtn} onPress={() => act('push', 'note:new')} testID="upload.src.note">
-              <Icon name="pen" size={22} color="#E8890C" />
-              <Txt style={s.srcB}>Text note</Txt>
-              <Txt style={s.srcSm}>Write it here</Txt>
-            </Pressable>
           </View>
         </View>
       )}
 
+      {live && !up.file && uploadStatus.stage === 'completed' ? (
+        <View style={s.doneBox} testID="upload.metrics">
+          <Icon name="check" size={16} color="#0E9A8A" />
+          <View style={s.doneInfo}>
+            <Txt style={s.doneTitle}>Indexed in Cloud Vault</Txt>
+            <Txt style={s.doneMeta}>
+              {`${uploadStatus.pages} page${uploadStatus.pages === 1 ? '' : 's'} · ${uploadStatus.chunks} chunk${uploadStatus.chunks === 1 ? '' : 's'} ready for AI`}
+            </Txt>
+          </View>
+          <Pressable onPress={resetUploadWorkflow} testID="upload.doneDismiss">
+            <Icon name="close" size={14} color="#7A8494" />
+          </Pressable>
+        </View>
+      ) : null}
+
       <Txt style={s.kLbl}>RECENTLY UPLOADED</Txt>
       <View style={s.cardList}>
-        {DOCS.slice(0, 3).map((d, i) => (
-          <View key={i} style={s.cardRow}>
-            <View style={[s.cardIcon, { backgroundColor: d.k === 'JPG' ? '#E2F5F1' : '#FDECEC' }]}>
-              <Icon name={d.k === 'JPG' ? 'image' : 'file'} size={18} color={d.k === 'JPG' ? '#0E9A8A' : '#E5484D'} />
+        {recentDocs.length > 0 ? (
+          recentDocs.map((d, i) => (
+            <Pressable
+              key={i}
+              style={s.cardRow}
+              onPress={() => {
+                if (d.inspectArg) openSheet('vaultInspector', { arg: d.inspectArg, tall: true });
+              }}
+              testID={`upload.recent.${i}`}
+            >
+              <View style={[s.cardIcon, { backgroundColor: d.k === 'JPG' ? '#E2F5F1' : '#FDECEC' }]}>
+                <Icon name={d.k === 'JPG' ? 'image' : 'file'} size={18} color={d.k === 'JPG' ? '#0E9A8A' : '#E5484D'} />
+              </View>
+              <View style={s.cardInfo}>
+                <Txt style={s.cardTitle} numberOfLines={1}>{d.t}</Txt>
+                <Txt style={s.cardMeta}>{d.m}</Txt>
+              </View>
+            </Pressable>
+          ))
+        ) : (
+          <View style={s.cardRow} testID="upload.emptyRecent">
+            <View style={[s.cardIcon, { backgroundColor: '#FFF4E2' }]}>
+              <Icon name="cloud" size={18} color="#E8890C" />
             </View>
             <View style={s.cardInfo}>
-              <Txt style={s.cardTitle} numberOfLines={1}>{d.t}</Txt>
-              <Txt style={s.cardMeta}>{d.m}</Txt>
+              <Txt style={s.cardTitle}>No documents uploaded yet</Txt>
+              <Txt style={s.cardMeta}>Stage a PDF, doc or image above to populate your vault.</Txt>
             </View>
           </View>
-        ))}
+        )}
       </View>
 
       <Pressable style={s.ghostBtn} onPress={() => act('push', 'cloud')} testID="upload.openVault">
@@ -189,7 +368,24 @@ const s = StyleSheet.create({
   progBox: { marginTop: 14 },
   progTrack: { height: 7, borderRadius: 4, backgroundColor: '#EEF2F7', overflow: 'hidden' },
   progFill: { height: '100%', borderRadius: 4, backgroundColor: '#F5A01F' },
-  progTx: { fontSize: 12.5, fontWeight: '600', color: '#5B6472', marginTop: 6 },
+  progRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6 },
+  progTx: { flex: 1, fontSize: 12.5, fontWeight: '600', color: '#5B6472' },
+  cancelInlineBtn: { paddingVertical: 3, paddingHorizontal: 8, borderRadius: 7, backgroundColor: '#F1F4F8' },
+  cancelInlineTx: { ...font('sans', 700), fontSize: 11.5, color: '#5B6472' },
+  diagBox: { marginTop: 12, padding: 10, borderRadius: 12, backgroundColor: '#FEF3F2', borderWidth: 1, borderColor: '#FECDCA' },
+  diagHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  diagTitle: { ...font('sans', 700), fontSize: 12.5, color: '#B42318' },
+  diagMsg: { fontSize: 12, lineHeight: 17, color: '#7A271A', marginTop: 4 },
+  diagActions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
+  retryBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, backgroundColor: '#F5A01F' },
+  retryBtnTx: { ...font('sans', 700), fontSize: 12, color: '#FFFFFF' },
+  diagToggleBtn: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E6EBF1' },
+  diagToggleTx: { ...font('sans', 600), fontSize: 12, color: '#4A505B' },
+  diagCode: { fontSize: 11, lineHeight: 16, color: '#5B6472', marginTop: 6 },
+  doneBox: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12, padding: 12, borderRadius: 14, backgroundColor: '#EBF6F4', borderWidth: 1, borderColor: '#CBEAE4' },
+  doneInfo: { flex: 1 },
+  doneTitle: { ...font('sans', 700), fontSize: 13, color: '#097063' },
+  doneMeta: { fontSize: 11.5, color: '#0E9A8A', marginTop: 1 },
   uploadCta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', height: 48, borderRadius: 14, backgroundColor: '#F5A01F', marginTop: 14 },
   uploadCtaDis: { opacity: 0.5 },
   uploadCtaTx: { ...font('sans', 700), fontSize: 14.5, color: '#FFFFFF' },
@@ -210,6 +406,34 @@ const s = StyleSheet.create({
   cardMeta: { fontSize: 11.5, color: '#7A8494', marginTop: 2 },
   ghostBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', height: 48, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D7E5F2', marginTop: 14 },
   ghostTx: { ...font('sans', 700), fontSize: 13.5, color: '#1B8AD3' },
+  lockCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: '#FFF8EB',
+    borderWidth: 1,
+    borderColor: '#F5E4C4',
+    marginTop: 14,
+  },
+  lockIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#FEF0D4', alignItems: 'center', justifyContent: 'center' },
+  lockBody: { flex: 1 },
+  lockTitle: { ...font('sans', 700), fontSize: 14, color: '#8A5800' },
+  lockDesc: { fontSize: 12.5, lineHeight: 17.5, color: '#8A5800', marginTop: 3 },
+  lockBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#F5A01F',
+    alignSelf: 'flex-start',
+  },
+  lockBtnTx: { ...font('sans', 700), fontSize: 12.5, color: '#FFFFFF' },
 });
 
 const view: ViewDef = {

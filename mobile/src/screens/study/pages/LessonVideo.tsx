@@ -24,8 +24,53 @@ const styles = StyleSheet.create({
   barI: { width: '65%', height: '100%', borderRadius: 2, backgroundColor: '#FFFFFF' },
 });
 
-export function LessonVideo(): React.JSX.Element {
+function fmtSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+export interface LessonVideoProps {
+  playing?: boolean;
+  positionSec?: number;
+  durationSec?: number;
+  lectureTitle?: string;
+  slideHeading?: string;
+  slideSubheading?: string;
+  subjectLabel?: string;
+  onTogglePlay?: () => void;
+}
+
+function splitTwoLines(text: string, maxLen = 22): [string, string] {
+  const clean = (text || '').trim();
+  if (clean.length <= maxLen) return [clean, ''];
+  const idx = clean.lastIndexOf(' ', maxLen);
+  const splitAt = idx > 6 ? idx : maxLen;
+  return [clean.slice(0, splitAt).trim(), clean.slice(splitAt).trim().slice(0, maxLen)];
+}
+
+export function LessonVideo({
+  playing = false,
+  positionSec,
+  durationSec = 2950,
+  lectureTitle,
+  slideHeading,
+  slideSubheading,
+  subjectLabel,
+  onTogglePlay,
+}: LessonVideoProps): React.JSX.Element {
   const t = useTheme();
+  const liveControlled = onTogglePlay !== undefined;
+  const pct = liveControlled
+    ? Math.min(100, Math.max(0, Math.round(((positionSec ?? 0) / Math.max(1, durationSec)) * 100)))
+    : 65;
+  const tcText = liveControlled
+    ? `${fmtSec(positionSec ?? 0)} / ${fmtSec(durationSec)}`
+    : '31:42 / 49:10';
+  const [line1, line2] = liveControlled
+    ? splitTwoLines(slideHeading || 'Course Lecture')
+    : ['Article 32 — Right to', 'Constitutional Remedies'];
   return (
     <View style={styles.video}>
       <Svg style={StyleSheet.absoluteFill} viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice">
@@ -33,43 +78,48 @@ export function LessonVideo(): React.JSX.Element {
         <Rect x="18" y="16" width="284" height="148" rx="6" fill="#FFFFFF" />
         <Rect x="18" y="16" width="6" height="148" fill="#1667B0" />
         <SvgText x="40" y="44" fontSize="9" fontFamily={BOLD} fill="#1667B0" letterSpacing="1.5">
-          LECTURE 4 · FUNDAMENTAL RIGHTS
+          {lectureTitle ? lectureTitle.toUpperCase().slice(0, 34) : 'LECTURE 4 · FUNDAMENTAL RIGHTS'}
         </SvgText>
         <SvgText x="40" y="68" fontSize="17" fontFamily={BOLD} fill="#25272D">
-          Article 32 — Right to
+          {line1}
         </SvgText>
-        <SvgText x="40" y="88" fontSize="17" fontFamily={BOLD} fill="#25272D">
-          Constitutional Remedies
-        </SvgText>
+        {line2 ? (
+          <SvgText x="40" y="88" fontSize="17" fontFamily={BOLD} fill="#25272D">
+            {line2}
+          </SvgText>
+        ) : null}
         <G fontSize="9.5" fill="#4A4E57">
           <SvgText x="40" y="112" fontFamily={REG}>
-            • Five writs: HC · M · P · C · QW
+            {liveControlled ? `• ${(slideSubheading || 'Live course progress synced').slice(0, 28)}` : '• Five writs: HC · M · P · C · QW'}
           </SvgText>
           <SvgText x="40" y="127" fontFamily={REG}>
-            • Art. 226 (High Courts) is wider
+            {liveControlled ? (playing ? '• Session timer active' : '• Tap Play to resume') : '• Art. 226 (High Courts) is wider'}
           </SvgText>
           <SvgText x="40" y="142" fontFamily={REG}>
-            • Suspension under Art. 359
+            {liveControlled ? '• Progress saved automatically' : '• Suspension under Art. 359'}
           </SvgText>
         </G>
         <Rect x="212" y="104" width="74" height="44" rx="4" fill="#E8F3FC" />
         <SvgText x="249" y="122" textAnchor="middle" fontSize="8" fontFamily={BOLD} fill="#0F5E99">
-          PYQ
+          {liveControlled ? (subjectLabel || 'COURSE').toUpperCase().slice(0, 10) : 'PYQ'}
         </SvgText>
         <SvgText x="249" y="137" textAnchor="middle" fontSize="12" fontFamily={BOLD} fill="#0F5E99">
-          2019 · 2023
+          {liveControlled ? `${pct}%` : '2019 · 2023'}
         </SvgText>
       </Svg>
       <Pressable
         style={[styles.play, { backgroundColor: t.brand }]}
-        onPress={() => act('toast:Playing lecture — 18 min left')}
+        onPress={() => {
+          if (onTogglePlay) onTogglePlay();
+          else act('toast:Playing lecture — 18 min left');
+        }}
         accessibilityRole="button"
         testID="lesson.play">
-        <Icon name="play" color="#FFFFFF" />
+        <Icon name={playing ? 'clock' : 'play'} color="#FFFFFF" />
       </Pressable>
-      <Txt style={styles.tc}>31:42 / 49:10</Txt>
+      <Txt style={styles.tc}>{tcText}</Txt>
       <View style={styles.bar}>
-        <View style={styles.barI} />
+        <View style={[styles.barI, { width: `${pct}%` }]} />
       </View>
     </View>
   );

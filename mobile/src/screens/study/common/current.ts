@@ -4,6 +4,8 @@
 import { ARTICLES, MONL, MONS } from '../../../data';
 import type { ArticlesItem } from '../../../data';
 import { isoD, parseD, today } from '../../../env/clock';
+import { findLiveArticleById, getLiveCurrentAffairs } from '../../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
 
 /** addD (L7095) */
 export function addD(d: Date, n: number): Date {
@@ -44,11 +46,21 @@ export const gsOf = (a: ArticlesItem): string[] => aTags(a).filter(t => /^gs\d$/
 const byId = (id: string): ArticlesItem => ARTICLES.find(a => a.id === id) as ArticlesItem;
 
 /** caPool (L7179-L7184): the stories of one edition. */
-export function caPool(iso: string): ArticlesItem[] {
+export function caPool(iso: string, browseAll = false): ArticlesItem[] {
+  if (isLiveSession() && !isDemoHarnessMode()) {
+    return getLiveCurrentAffairs(browseAll ? undefined : iso);
+  }
   if (iso === isoD(today())) return ['c1', 'c2', 'c3', 'c4', 'a2', 'a4', 'a7', 'a6'].map(byId);
   const d = parseD(iso);
   const seed = d.getDate() + d.getMonth() * 31;
   const pool = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'];
   const n = 4 + (seed % 3);
   return Array.from({ length: n }, (_, i) => byId(pool[(seed + i * 3) % 7]));
+}
+
+export function articleByIdOrFallback(id: string): ArticlesItem | undefined {
+  if (isLiveSession() && !isDemoHarnessMode()) {
+    return findLiveArticleById(id);
+  }
+  return ARTICLES.find(a => a.id === id);
 }

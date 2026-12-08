@@ -7,7 +7,15 @@ import type { Sfx } from '../../data/book';
 import type { InitialState } from '../../data/initialState';
 
 /** The ids of the auth inputs (L4953-L4962). */
-export type AuthFieldId = 'inEmail' | 'inPw' | 'upName' | 'upPhone' | 'upEmail' | 'upPw' | 'upPw2';
+export type AuthFieldId =
+  | 'inEmail'
+  | 'inPw'
+  | 'inOtp'
+  | 'upName'
+  | 'upPhone'
+  | 'upEmail'
+  | 'upPw'
+  | 'upPw2';
 
 /** The classes runBook / openBook / turnPage / bookExit put on #s-book and #bkCtl (L5783-L5840). */
 export interface BookClasses {
@@ -61,6 +69,24 @@ export interface ArrivalSlice {
   bkRun: number;
   /** #s-book classes */
   bk: BookClasses;
+  /** Smart phone login step ('input' | 'otp') */
+  loginPhoneStep: 'input' | 'otp';
+  /** Native phone auth verificationId for OTP confirmation */
+  loginVerificationId: string;
+  /** Manual signup E.164 phone requiring SMS OTP verification */
+  signupPhone: string;
+  /** Whether signup phone SMS OTP has been verified & linked */
+  signupPhoneVerified: boolean;
+  /** Native phone auth verificationId for signup phone verification */
+  signupVerificationId: string;
+  /** 6-digit SMS OTP typed on VerifyStage */
+  signupOtp: string;
+  /** Whether signup email 6-digit OTP has been verified */
+  signupEmailVerified: boolean;
+  /** 6-digit Email OTP typed on VerifyStage */
+  signupEmailOtp: string;
+  /** Server email verification token returned by /api/auth/email-otp/verify */
+  signupEmailToken: string;
 }
 
 export const BOOK_CLASSES_0: BookClasses = {
@@ -74,8 +100,9 @@ export const BOOK_CLASSES_0: BookClasses = {
 };
 
 export const AUTH_FIELDS_0: Record<AuthFieldId, string> = {
-  inEmail: 'divya.sharma@gmail.com',
-  inPw: 'prelims2027',
+  inEmail: '',
+  inPw: '',
+  inOtp: '',
   upName: '',
   upPhone: '',
   upEmail: '',
@@ -101,5 +128,14 @@ export function createArrivalSlice(seed: InitialState): ArrivalSlice {
     bkStep: 0,
     bkRun: 0,
     bk: { ...BOOK_CLASSES_0 },
+    loginPhoneStep: 'input',
+    loginVerificationId: '',
+    signupPhone: '',
+    signupPhoneVerified: false,
+    signupVerificationId: '',
+    signupOtp: '',
+    signupEmailVerified: false,
+    signupEmailOtp: '',
+    signupEmailToken: '',
   };
 }

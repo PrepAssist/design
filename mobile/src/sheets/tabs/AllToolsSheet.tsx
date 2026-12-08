@@ -3,7 +3,7 @@
 // entry (icon tile, name, description, chev). Opened tall (A.allTools passes true).
 // Computed: reference/android/sheet-allTools (.cmd-grp margin-top 16, 10.5/15.225 700 ls 1.68 uppercase --muted).
 import React from 'react';
-import { act } from '../../actions';
+import { act, resolveInteractiveToolAction } from '../../actions';
 import { CmdGrp, Icon, SheetFrame, SheetList, SheetListItem } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import { TOOLS } from '../../data';
@@ -22,7 +22,7 @@ function AllToolsSheet(): React.JSX.Element {
                 subtitle={x.d}
                 icon={x.ic as IconName}
                 after={<Icon name="chev" />}
-                onPress={() => act('tool', x.id)}
+                onPress={() => act(resolveInteractiveToolAction(x.id))}
                 testID={`sheet.allTools.${x.id}`}
               />
             ))}

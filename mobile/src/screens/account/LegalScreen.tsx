@@ -11,6 +11,7 @@ import { act } from '../../actions';
 import { Icon } from '../../components';
 import { LEGAL } from '../../data/legal';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
+import { openSupportContact } from '../../services/accountHelpers';
 import { font, Txt } from '../../theme';
 import { parseLegal } from './legalParse';
 import type { Block, Run } from './legalParse';
@@ -170,7 +171,7 @@ function LegalScreen({ arg }: ViewProps): React.JSX.Element | null {
         </View>
         <Pressable
           style={s.helpBtn}
-          onPress={() => act('toast:Support chat would open here')}
+          onPress={openSupportContact}
           testID="legal.contact"
         >
           <Txt style={s.helpBtnT}>Contact</Txt>

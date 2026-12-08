@@ -8,6 +8,7 @@ import { Platform, StyleSheet, View } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import Animated, {
   Easing,
+  cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -340,8 +341,12 @@ function Xray({ on, fresh, run }: { on: boolean; fresh: number; run: number }): 
 function CloudArrow({ on, run }: { on: boolean; run: number }): React.JSX.Element {
   const y = useSharedValue(0);
   useEffect(() => {
+    if (!on || run < 0) {
+      cancelAnimation(y);
+      y.value = 0;
+      return;
+    }
     y.value = 0;
-    if (!on) return;
     y.value = withDelay(
       800,
       withRepeat(
@@ -349,6 +354,9 @@ function CloudArrow({ on, run }: { on: boolean; run: number }): React.JSX.Elemen
         -1,
       ),
     );
+    return () => {
+      cancelAnimation(y);
+    };
   }, [on, run, y]);
   const a = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }));
   return (

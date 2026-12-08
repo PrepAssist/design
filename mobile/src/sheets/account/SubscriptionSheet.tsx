@@ -6,6 +6,10 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Btn, SheetFrame } from '../../components';
+import { PLAN_CAP, PLAN_N, PLANS } from '../../data/plans';
+import { closeSheet, push } from '../../navigation/nav';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { useStore } from '../../store';
 import { font, palettes, Txt, useTheme } from '../../theme';
 
 const C = palettes.free;
@@ -18,6 +22,29 @@ const INCL = [
 
 function SubscriptionSheet(): React.JSX.Element {
   const t = useTheme();
+  const me = useStore(st => st.me);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const isStarter = live && me.rawTier === 'starter' && me.plan === 'free';
+  const livePlan = PLANS.find(p => p.id === me.plan);
+  const planName = isStarter ? 'Starter' : PLAN_N[me.plan] ?? PLAN_N.free;
+  const planCap = isStarter ? 1 : PLAN_CAP[me.plan] ?? PLAN_CAP.free;
+  const planTitle = live
+    ? `PrepAssist ${planName}`
+    : 'PrepAssist Pro · Annual';
+  const planSub = live
+    ? isStarter
+      ? `₹10 / month · 1 credit / mo${me.payments[0] ? ` · Last paid ${me.payments[0].d}` : ''}`
+      : livePlan
+        ? `₹${livePlan.p} / month · ${planCap} credits / mo${me.payments[0] ? ` · Last paid ${me.payments[0].d}` : ''}`
+        : `${planCap} AI credits / mo${me.vault ? ' · Cloud Vault unlocked' : ''}`
+    : '₹8,999 / year · Renews 12 Mar 2027';
+  const starterFeatures = [
+    '1 AI credit every month',
+    'Trial pipeline execution',
+    'Entry-level analytics',
+  ];
+  const features = live ? (isStarter ? starterFeatures : livePlan ? [...livePlan.f] : INCL) : INCL;
+
   return (
     <SheetFrame title="Subscription" testID="sheet.subscription">
       <View
@@ -30,14 +57,14 @@ function SubscriptionSheet(): React.JSX.Element {
       >
         <View>
           <Txt style={s.small}>Current plan</Txt>
-          <Txt style={s.b}>PrepAssist Pro · Annual</Txt>
-          <Txt style={s.small}>₹8,999 / year · Renews 12 Mar 2027</Txt>
+          <Txt style={s.b}>{planTitle}</Txt>
+          <Txt style={s.small}>{planSub}</Txt>
         </View>
       </View>
       <View style={s.ptr}>
         <Txt style={s.h6}>Included</Txt>
         <View>
-          {INCL.map(x => (
+          {features.map(x => (
             <View key={x} style={s.li}>
               <View style={s.dot} />
               <Txt style={s.liT}>{x}</Txt>
@@ -49,7 +76,14 @@ function SubscriptionSheet(): React.JSX.Element {
         variant="line"
         wide
         label="Change plan"
-        onPress={() => act('toast:Plan options would open here')}
+        onPress={() => {
+          if (live) {
+            closeSheet();
+            push('upgrade');
+          } else {
+            act('toast:Plan options would open here');
+          }
+        }}
         testID="sheet.subscription.change"
       />
     </SheetFrame>

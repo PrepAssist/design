@@ -5,12 +5,16 @@
 //   #planGo .btn-brand.btn-wide with ic('spark'). A.planGo puts `<span class="spin"></span> Analysing your
 //   preparation…` in the button, then after 1400 ms replaces #planBody with planResult(): .why, .plan-ph and
 //   two buttons (.btn-ink.btn-wide ic('calendar'), .btn-ghost.btn-wide margin-top 6px ic('spark')).
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Btn, ChipGroup, FldLab, OptRow, Tag } from '../../components';
 import { SUBJ } from '../../data';
+import { toast } from '../../navigation/nav';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
+import { computeLiveSyllabusStats } from '../../services/bootstrap';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
+import { addCalendarSessionToFirestore, saveStudyPlanToFirestore } from '../../services/studyHelpers';
 import { useStore } from '../../store';
 import { cssColor, font, Txt, useTheme } from '../../theme';
 import { HeroTitle, pageStyles, swatchFix } from './pages/PageParts';
@@ -23,6 +27,8 @@ const FOCUS: readonly (readonly [string, number, string])[] = [
   ['polity', 58, 'Strong base · Writs & Emergency weak'],
 ];
 
+const HOURS_OPTS = ['4 h', '6 h', '8 h', '10 h'];
+
 const styles = StyleSheet.create({
   mt6: { marginTop: 6 },
   rbs: { marginTop: 10, marginBottom: 18 },
@@ -32,7 +38,59 @@ const styles = StyleSheet.create({
 
 function PlanScreen({ entryKey }: ViewProps): React.JSX.Element {
   const t = useTheme();
+  const [hours, setHours] = useState('6 h');
   const step = useStore(s => (s.planPage && s.planPage.key === entryKey ? s.planPage.step : null));
+  const sylDone = useStore(s => s.sylDone);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const focusRows: readonly (readonly [string, number, string])[] = live
+    ? Object.entries(computeLiveSyllabusStats(sylDone).bySubject)
+        .map(([k, pct]) => {
+          const note =
+            pct < 35
+              ? 'Lowest coverage · high PYQ weight'
+              : pct < 60
+                ? 'Building momentum · targeted revision needed'
+                : 'Strong base · consolidate weak subtopics';
+          return [k, pct, note] as const;
+        })
+        .sort((a, b) => a[1] - b[1])
+        .slice(0, 3)
+    : FOCUS;
+
+  const addToCalendar = (): void => {
+    const uid = getCurrentUid();
+    if (!isLiveSession() || isDemoHarnessMode() || !uid) {
+      act('toast:90-day plan added to your Study Calendar');
+      return;
+    }
+    const now = new Date();
+    const dateStr =
+      now.getFullYear() +
+      '-' +
+      String(now.getMonth() + 1).padStart(2, '0') +
+      '-' +
+      String(now.getDate()).padStart(2, '0');
+    const topSubjects = focusRows.map(([k]) => (SUBJ[k as keyof typeof SUBJ] || SUBJ.polity).n).join(', ');
+    Promise.all([
+      saveStudyPlanToFirestore(uid, {
+        hoursPerDay: hours,
+        summary: `90-day Prelims & Mains revision plan (${hours}/day) prioritising ${topSubjects}.`,
+        createdAt: Date.now(),
+      }),
+      addCalendarSessionToFirestore(uid, {
+        id: `plan_${Date.now().toString(36)}`,
+        dayIndex: (now.getDay() + 6) % 7,
+        dateStr,
+        time: '07:00',
+        title: `90-Day Strategy Block (${hours})`,
+        sub: `${topSubjects} high-yield revision`,
+        color: '#2F8A4A',
+      }),
+    ])
+      .then(() => toast('90-day plan saved to your Study Calendar', 'calendar'))
+      .catch(err => toast(toFriendlyError(err), 'x'));
+  };
+
   return (
     <View>
       <View style={pageStyles.hero}>
@@ -46,19 +104,19 @@ function PlanScreen({ entryKey }: ViewProps): React.JSX.Element {
         {step === 'done' ? (
           <>
             <PlanResult />
-            <Btn variant="ink" wide icon="calendar" label="Add to Study Calendar" onPress={() => act('toast:90-day plan added to your Study Calendar')} testID="plan.addCal" />
+            <Btn variant="ink" wide icon="calendar" label="Add to Study Calendar" onPress={addToCalendar} testID="plan.addCal" />
             <Btn variant="ghost" wide icon="spark" label="Ask Mentor to adjust it" style={styles.mt6} onPress={() => act('mentorAsk:How should I revise Polity in 15 days?')} testID="plan.mentor" />
           </>
         ) : (
           <>
             <FldLab>Hours you can study each day</FldLab>
             <OptRow>
-              <ChipGroup items={['4 h', '6 h', '8 h', '10 h']} mode="one" initial={[1]} testID="plan.hours" />
+              <ChipGroup items={HOURS_OPTS} mode="one" initial={[1]} onChange={i => setHours(HOURS_OPTS[i] || '6 h')} testID="plan.hours" />
             </OptRow>
             <FldLab>What deserves attention first</FldLab>
             <View style={styles.rbs}>
-              {FOCUS.map(([k, v, d]) => (
-                <PlanRb key={k} label={SUBJ[k].n} sub={d} percent={v} color={cssColor(SUBJ[k].c, t)} />
+              {focusRows.map(([k, v, d]) => (
+                <PlanRb key={k} label={(SUBJ[k as keyof typeof SUBJ] || SUBJ.polity).n} sub={d} percent={v} color={cssColor((SUBJ[k as keyof typeof SUBJ] || SUBJ.polity).c, t)} />
               ))}
             </View>
             {step === 'busy' ? (

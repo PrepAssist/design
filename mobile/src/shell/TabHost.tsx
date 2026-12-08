@@ -11,32 +11,43 @@ import { TAB_SCREENS } from '../navigation/registry';
 import { TABS } from '../navigation/routes';
 import type { TabId } from '../navigation/routes';
 import { useStore } from '../store';
-import { durations, metrics } from '../theme/tokens';
+import { durations, metrics, useTheme } from '../theme';
 import { easeVar } from './anim';
+import { ErrorBoundary } from './ErrorBoundary';
 
 const styles = StyleSheet.create({
   tabp: { position: 'absolute', top: 0, left: 0, right: 0, bottom: metrics.navH },
+  on: { zIndex: 1 },
   off: { display: 'none' },
 });
 
-function TabPane({ tab }: { tab: TabId }): React.JSX.Element {
+const TabPane = React.memo(function TabPaneImpl({ tab }: { tab: TabId }): React.JSX.Element {
   const on = useStore(s => s.tab === tab);
-  const shown = useStore(s => s.tabShown[tab]);
-  const stageShown = useStore(s => s.stageShown);
-  const p = useSharedValue(0);
+  const theme = useTheme();
+  const opacity = useSharedValue(on ? 1 : 0);
   useEffect(() => {
-    if (!on) return;
-    p.value = 0;
-    p.value = withTiming(1, { duration: durations.tabIn, easing: easeVar });
-  }, [on, shown, stageShown, p]);
-  const anim = useAnimatedStyle(() => ({ opacity: p.value, transform: [{ translateY: 6 * (1 - p.value) }] }));
+    if (!on) {
+      opacity.value = 0;
+      return;
+    }
+    opacity.value = 0.88;
+    opacity.value = withTiming(1, { duration: durations.tabIn, easing: easeVar });
+  }, [on, opacity]);
+  const anim = useAnimatedStyle(() => ({ opacity: opacity.value }));
   const Screen = TAB_SCREENS[tab];
   return (
-    <Animated.View style={[styles.tabp, !on && styles.off, anim]} testID={`tab.${tab}`}>
-      <Screen />
+    <Animated.View
+      style={[styles.tabp, { backgroundColor: theme.appBg }, on ? styles.on : styles.off, anim]}
+      pointerEvents={on ? 'auto' : 'none'}
+      accessibilityElementsHidden={!on}
+      importantForAccessibility={on ? 'auto' : 'no-hide-descendants'}
+      testID={`tab.${tab}`}>
+      <ErrorBoundary>
+        <Screen />
+      </ErrorBoundary>
     </Animated.View>
   );
-}
+});
 
 export function TabHost(): React.JSX.Element {
   const seen = useStore(s => s.tabsSeen);

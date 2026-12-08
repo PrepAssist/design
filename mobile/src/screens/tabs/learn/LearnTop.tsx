@@ -17,13 +17,17 @@
 //   .lx-top    margin-top 28; .mu-h h2 Inter 700 18/21.6 ls -.18, margin-bottom 12
 //   .lx-ess    #fff, radius 18, ring 1 #E6EBF1, 2 x 2; cells padding 14, gap 11, inner rules 1 #EEF2F6;
 //              span 38 radius 12 color-mix(--a 10%, #fff), icon 18 --a; b Inter 600 14.5/21.025 nowrap; small 12.5/18.125 #7A8494 margin-top 2
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Svg, { G, Path, Rect } from 'react-native-svg';
 import { act } from '../../../actions';
 import { Icon } from '../../../components';
 import type { IconName } from '../../../icons/iconPaths.generated';
 import { COURSES, LX, NOTESYS, SUBJ } from '../../../data';
+import { pushRaw } from '../../../navigation/nav';
+import { getLiveNotesSystem, subscribeLiveHydration } from '../../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import { pickLiveActiveCourse } from '../../../services/studyHelpers';
 import { useAppSize } from '../../../shell/AppSize';
 import { useStore } from '../../../store';
 import { font, Txt, useInsets, usePlan } from '../../../theme';
@@ -36,9 +40,17 @@ export function LearnHero(): React.JSX.Element {
   const plan = usePlan();
   const { sat } = useInsets();
   const { w } = useAppSize();
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
   const docs = useStore(s => s.DOCS);
   const xrDone = useStore(s => s.xr.done);
-  const pyq = Object.values(xrDone).reduce((a, b) => a + b, 0);
+  const xsc = useStore(s => s.XSC);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const pyq = live
+    ? Object.values(xrDone).reduce((a, b) => a + b, 0) ||
+      xsc.reduce((sum, sc) => sum + (Array.isArray(sc?.ins) ? sc.ins.length : 0), 0)
+    : Object.values(xrDone).reduce((a, b) => a + b, 0);
+  const compendiumCount = live ? getLiveNotesSystem().length : NOTESYS.length;
   return (
     <View style={[styles.hero, { paddingTop: sat + 14, backgroundImage: plan === 'free' ? HERO_BG : PLAN_HERO_BG[plan] }]} testID="learn.hero">
       <Svg style={[styles.ill, { top: sat + 6 }]} width={170} height={102} viewBox="0 0 200 120">
@@ -70,7 +82,7 @@ export function LearnHero(): React.JSX.Element {
       <View style={styles.stats}>
         {(
           [
-            [NOTESYS.length, 'compendiums'],
+            [compendiumCount, 'compendiums'],
             [docs.length, 'files in cloud'],
             [pyq, 'PYQ lines found'],
           ] as const
@@ -87,6 +99,51 @@ export function LearnHero(): React.JSX.Element {
 }
 
 export function LearnResume(): React.JSX.Element {
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const active = live ? pickLiveActiveCourse() : null;
+
+  if (live) {
+    const sj = active ? SUBJ[active.subjectKey] : SUBJ.polity;
+    const bookSubj = active ? sj.n : 'Courses';
+    const bookTitle = active ? active.title.split(':')[0] : 'UPSC';
+    const eyebrow = active ? `Resume · ${sj.n}` : 'Courses · Library';
+    const title = active ? active.title : 'Explore Courses & Lectures';
+    const sub = active ? active.subtitle : 'Track lectures and sync progress';
+    const pct = active ? active.pct : 0;
+    const onPress = () => {
+      if (active) {
+        pushRaw('lesson', `${active.id}:${active.currentLecture}`);
+      } else {
+        act('push:courses');
+      }
+    };
+    return (
+      <Pressable style={styles.resume} onPress={onPress} testID="learn.resume">
+        <View style={[styles.bk, { backgroundImage: `linear-gradient(160deg, ${mix(sj.hex, 0.75, '#FFFFFF')}, ${sj.hex})`, boxShadow: `0px 8px 14px -8px ${sj.hex}` }]}>
+          <View style={styles.bkSpine} />
+          <Txt style={styles.bkS}>{bookSubj}</Txt>
+          <Txt style={styles.bkB}>{bookTitle}</Txt>
+        </View>
+        <View style={styles.rc}>
+          <Txt style={styles.rk}>{eyebrow}</Txt>
+          <Txt style={styles.rcH3}>{title}</Txt>
+          <Txt style={styles.rcP}>{sub}</Txt>
+          <View style={styles.pr}>
+            <View style={styles.prTrack}>
+              <View style={[styles.prFill, { width: `${pct}%` }]} />
+            </View>
+            <Txt style={styles.prT}>{pct}%</Txt>
+          </View>
+        </View>
+        <View style={styles.play}>
+          <Icon name="play" size={16} color="#fff" style={styles.playIc} />
+        </View>
+      </Pressable>
+    );
+  }
+
   const c1 = COURSES[0];
   const sj1 = SUBJ[c1.s];
   return (
@@ -115,9 +172,12 @@ export function LearnResume(): React.JSX.Element {
 }
 
 export function LearnEssentials(): React.JSX.Element {
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
   const nt = useStore(s => s.NT);
   const xrDone = useStore(s => s.xr.done);
   const docs = useStore(s => s.DOCS);
+  const xsc = useStore(s => s.XSC);
   const cell = (i: number): React.JSX.Element => {
     const f = LX[i];
     return (
@@ -129,7 +189,7 @@ export function LearnEssentials(): React.JSX.Element {
           <Txt style={styles.essB2} numberOfLines={1}>
             {f.n}
           </Txt>
-          <Txt style={styles.essS}>{lxStat(f.k, { nt, xrDone, docs })}</Txt>
+          <Txt style={styles.essS}>{lxStat(f.k, { nt, xrDone, docs, xsc })}</Txt>
         </View>
       </Pressable>
     );

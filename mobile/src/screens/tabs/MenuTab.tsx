@@ -16,13 +16,15 @@
 //   .mu-res / .mu-none margin-top 18, #fff, radius 18, shadow 0 0 0 1px #E6EBF1; .mu-none padding 28 20,
 //               b EB Garamond 500 20/29 --ink, small 13.5/19.575 #7A8494 margin-top 4
 //   .mu-foot    margin-top 26, EB Garamond italic 15.5/22.475 #98A1AD, centred
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Svg, { Defs, G, Pattern, Rect } from 'react-native-svg';
 import { act } from '../../actions';
 import { Backdrop, Icon } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import { MT } from '../../data';
+import { subscribeLiveHydration } from '../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useTabScroll } from '../../shell/tabScroll';
 import { setS, useStore } from '../../store';
 import { font, fontPx, Txt, useInsets } from '../../theme';
@@ -54,6 +56,7 @@ function Hero(): React.JSX.Element {
   const { sat } = useInsets();
   const jump: readonly (readonly [string, IconName, string])[] = [
     ['push:pqb', 'list', `Question ${pqbI + 1}`],
+    ['push:xrayhome', 'xray', 'X-Ray'],
     ['push:syllabus', 'hash', 'Syllabus'],
     ['push:mains', 'pen', 'Evaluate'],
   ];
@@ -73,7 +76,7 @@ function Hero(): React.JSX.Element {
           value={q}
           // window.menuFilter (L7713): S.menuQ = v; #menuBody is rebuilt
           onChangeText={v => setS({ menuQ: v })}
-          placeholder="Find a tool — mindmap, mains, vault…"
+          placeholder="Find a tool — xray, mindmap, mains, vault…"
           placeholderTextColor="rgba(255,255,255,0.55)"
           autoComplete="off"
           autoCorrect={false}
@@ -118,6 +121,10 @@ function UpStripes(): React.JSX.Element {
 
 function Body(): React.JSX.Element {
   const menuQ = useStore(s => s.menuQ);
+  const pqbRevision = useStore(s => s.pqb.revision || 0);
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+  const liveMode = isLiveSession() && !isDemoHarnessMode();
   const x: MStatInput = {
     pqbDone: useStore(s => s.pqb.done),
     tqLib: useStore(s => s.tq.lib.length),
@@ -126,6 +133,9 @@ function Body(): React.JSX.Element {
     savedLinks: useStore(s => s.savedLinks.length),
     docs: useStore(s => s.DOCS),
     maps: useStore(s => s.maps.length),
+    xsc: useStore(s => s.XSC.length),
+    nt: useStore(s => s.NT),
+    liveMode,
   };
   const q = menuQ.trim().toLowerCase();
   if (q) {
@@ -152,8 +162,17 @@ function Body(): React.JSX.Element {
       </View>
     );
   }
-  const tile = (id: string, kind?: TileKind, art?: 'omr' | 'hand'): React.JSX.Element => (
-    <MenuTile key={id} id={id} kind={kind} art={art} stat={mStat(id, x)} style={styles.cell} />
+  const tile = (id: string, kind?: TileKind, art?: 'omr' | 'hand', wide?: boolean): React.JSX.Element => (
+    <MenuTile
+      key={id}
+      id={id}
+      kind={kind}
+      wide={wide}
+      art={art}
+      stat={mStat(id, x)}
+      rightStat={id === 'pqb' && pqbRevision > 0 ? `Revision ${pqbRevision}` : undefined}
+      style={styles.cell}
+    />
   );
   return (
     <>
@@ -205,6 +224,7 @@ function Body(): React.JSX.Element {
           {tile('querydb', 'ai')}
           {tile('mindmaps', 'ai')}
         </View>
+        <View style={styles.wideRow}>{tile('xrayhome', 'ai', undefined, true)}</View>
       </View>
       <Txt style={styles.foot}>Every tool, one tap away.</Txt>
     </>

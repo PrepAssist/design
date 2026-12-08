@@ -36,7 +36,7 @@ export interface TabsSlice {
   reel: { on: boolean; i: number; j: number };
 }
 
-export type TabsCa = Omit<StateCa, 'read'> & { read: Set<string>; tmp?: Date; view?: Date };
+export type TabsCa = Omit<StateCa, 'read'> & { read: Set<string>; tmp?: Date; view?: Date; browseAll?: boolean };
 
 export function createTabsSlice(seed: InitialState): TabsSlice {
   return {

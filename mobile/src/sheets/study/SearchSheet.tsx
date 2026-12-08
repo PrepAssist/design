@@ -11,11 +11,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 import type { TextInputInstance } from 'react-native';
-import { act } from '../../actions';
+import { act, resolveInteractiveToolAction } from '../../actions';
 import { CmdGrp, Icon, SheetFrame, SheetList, SheetListItem } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
+import { closeSheet } from '../../navigation/nav';
 import type { SheetProps } from '../../navigation/routes';
+import { subscribeLiveHydration } from '../../services/bootstrap';
 import { font, fontPx, palettes, Txt, useTheme } from '../../theme';
+import { useStore } from '../../store';
 import { isEmpty, search } from './search/searchLogic';
 
 const C = palettes.free;
@@ -39,6 +42,11 @@ const s = StyleSheet.create({
 function SearchSheet({ arg }: SheetProps): React.JSX.Element {
   const t = useTheme();
   const [q, setQ] = useState(arg ?? '');
+  const [, setHydrationTick] = useState(0);
+  useStore(st => st.NT);
+  useStore(st => st.maps);
+  useStore(st => st.DOCS);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(n => n + 1)), []);
   const ref = useRef<TextInputInstance>(null);
   useEffect(() => {
     const id = setTimeout(() => ref.current?.focus(), 350);
@@ -68,7 +76,13 @@ function SearchSheet({ arg }: SheetProps): React.JSX.Element {
             <CmdGrp>Tools</CmdGrp>
             <SheetList>
               {r.tools.map(x => (
-                <SheetListItem key={x.id} icon={x.ic as IconName} title={x.n} subtitle={x.d} onPress={() => act(`tool:${x.id}`)} />
+                <SheetListItem
+                  key={x.id}
+                  icon={x.ic as IconName}
+                  title={x.n}
+                  subtitle={x.d}
+                  onPress={() => act(resolveInteractiveToolAction(x.id))}
+                />
               ))}
             </SheetList>
           </>
@@ -89,6 +103,25 @@ function SearchSheet({ arg }: SheetProps): React.JSX.Element {
             <SheetList>
               {r.arts.map(a => (
                 <SheetListItem key={a.id} icon="current" title={a.t} subtitle={`${a.src} · ${a.gs}`} onPress={() => act(`article:${a.id}`)} />
+              ))}
+            </SheetList>
+          </>
+        ) : null}
+        {r.reels.length ? (
+          <>
+            <CmdGrp>Reels</CmdGrp>
+            <SheetList>
+              {r.reels.map(reel => (
+                <SheetListItem
+                  key={reel.id}
+                  icon="play"
+                  title={reel.t}
+                  subtitle={`${reel.k} · ${reel.d}`}
+                  onPress={() => {
+                    closeSheet();
+                    act(`reel:${reel.index}`);
+                  }}
+                />
               ))}
             </SheetList>
           </>

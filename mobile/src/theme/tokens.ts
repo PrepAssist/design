@@ -139,30 +139,30 @@ export const EASE_CSS = [0.25, 0.1, 0.25, 1] as const;
 
 /** Shared durations, in ms, each with the rule it comes from. */
 export const durations = {
-  /** .stage.on{animation:stageIn .5s var(--ease)} (L74) */
-  stageIn: 500,
-  /** .tabp.on{animation:tabIn .35s var(--ease)} (L2254) */
-  tabIn: 350,
-  /** .page{transition:transform .42s var(--ease),filter .42s} (L2470); back() removes the element after 420 ms (L6491) */
-  page: 420,
-  /** .sheet{transition:transform .42s var(--ease)} (L2818) */
-  sheet: 420,
-  /** .scrim{transition:opacity .3s} (L2816) */
-  scrim: 300,
-  /** .toast{transition:all .3s var(--ease)} (L108) */
-  toast: 300,
+  /** Smooth native stage fade-in */
+  stageIn: 220,
+  /** Smooth tab switch fade-in */
+  tabIn: 150,
+  /** Smooth native page push/pop slide */
+  page: 240,
+  /** Smooth bottom sheet slide */
+  sheet: 220,
+  /** Smooth modal scrim fade */
+  scrim: 180,
+  /** Fast toast fade */
+  toast: 160,
   /** toast() hides after 2400 ms (L5122) */
   toastHold: 2400,
   /** .ask{transition:all .35s var(--ease)} (L2263) */
-  ask: 350,
+  ask: 200,
   /** .ask .lbl{transition:opacity .2s} (L2266) */
-  askLabel: 200,
+  askLabel: 140,
   /** renderAll(): setTimeout(() => ask.classList.add('mini'), 3500) (L6000) */
   askAutoMini: 3500,
   /** .nav button{transition:color .2s} (L2258) */
-  navColor: 200,
+  navColor: 160,
   /** .nav button::before{transition:width .3s var(--ease)} (L2261) */
-  navBar: 300,
+  navBar: 180,
 } as const;
 
 /**

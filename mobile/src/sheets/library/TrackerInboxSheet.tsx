@@ -10,19 +10,22 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { SheetFrame } from '../../components';
 import type { SheetProps } from '../../navigation/routes';
-import { allNotes, foldKey } from '../../screens/library/tracker/nt';
+import { foldKey, unreadNotes } from '../../screens/library/tracker/nt';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 
 function TrackerInboxSheet(_: SheetProps): React.JSX.Element {
   const NT = useStore(s => s.NT);
   const FOLDERS = useStore(s => s.FOLDERS);
-  const l = allNotes({ NT })
-    .filter(n => n.ups.length)
-    .sort((a, b) => b.ups.length - a.ups.length);
+  const subjectViewedAt = useStore(s => s.subjectViewedAt);
+  const l = unreadNotes({ NT, FOLDERS, subjectViewedAt });
   return (
     <SheetFrame title="Updates waiting" testID="trackerInbox">
-      <Txt style={s.shp}>{`New material matched to ${l.length} of your notes. Open one to review it.`}</Txt>
+      <Txt style={s.shp}>
+        {l.length > 0
+          ? `New material matched to ${l.length} of your notes. Open one to review it.`
+          : 'All caught up — no unread updates waiting.'}
+      </Txt>
       <View style={s.inl}>
         {l.map(n => {
           const F = foldKey(n.s, { FOLDERS });
@@ -36,7 +39,7 @@ function TrackerInboxSheet(_: SheetProps): React.JSX.Element {
                 <Txt style={[s.small, { color: F[1] }]}>{F[0]}</Txt>
               </View>
               <View style={s.em}>
-                <Txt style={s.emTx}>{`${n.ups.length} new`}</Txt>
+                <Txt style={s.emTx}>{`${n.ups?.length ?? 0} new`}</Txt>
               </View>
             </Pressable>
           );

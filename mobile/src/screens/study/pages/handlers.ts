@@ -3,6 +3,9 @@
 // The HTML changes the DOM of the page on top (`$('#planGo')`, `$$('.cal-strip button')`); here the
 // handler writes that DOM state into the store under the top page's entry key and the screen renders it.
 import type { HandlerMap } from '../../../actions/types';
+import { mentorAgentAPI } from '../../../services/api';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import { saveStudyPlanToFirestore } from '../../../services/studyHelpers';
 import { getS, setS } from '../../../store';
 
 const topKey = (): number | undefined => {
@@ -37,7 +40,32 @@ export const handlers: HandlerMap = {
     const key = topKey();
     if (key === undefined) return;
     setS({ planPage: { key, step: 'busy' } });
-    await wait(1400);
+    const uid = getCurrentUid();
+    if (!isLiveSession() || isDemoHarnessMode() || !uid) {
+      await wait(1400);
+      setS(s => (s.planPage && s.planPage.key === key ? { planPage: { key, step: 'done' } } : {}));
+      return;
+    }
+
+    try {
+      const res = await mentorAgentAPI([
+        {
+          role: 'user',
+          parts: [
+            {
+              text: 'Generate a concise 3-phase 90-day UPSC Prelims & Mains revision roadmap focusing on Environment, Economy, and Polity.',
+            },
+          ],
+        },
+      ]);
+      await saveStudyPlanToFirestore(uid, {
+        hoursPerDay: '6 h',
+        summary: res.text.slice(0, 600),
+        createdAt: Date.now(),
+      }).catch(() => {});
+    } catch {
+      // Fall through cleanly to display structured 3-phase schedule even if offline
+    }
     setS(s => (s.planPage && s.planPage.key === key ? { planPage: { key, step: 'done' } } : {}));
   },
 };

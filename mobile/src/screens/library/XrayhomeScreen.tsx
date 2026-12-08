@@ -13,36 +13,42 @@
 //   .x4-proc      padding 16, radius 18; page 44x56 with a scanning band; % Inter Tight 800 18 --sc; bar 6 high; .tq-s rows
 //   .mu-h.mu-h2   margin 28 0 12; h2 Inter 700 18 / 21.6 ls -0.18 #14161C; span 12.5 #7A8494
 //   .x4-card      padding 12 14 12 12, radius 18, gap 13, ring 1px #E6EBF1; :active scale(.985) over .15s
-import React, { useEffect } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import React, { memo, useEffect, useMemo, useState } from 'react';
+import { Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { act } from '../../actions';
 import { Icon } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import { X4SUB } from '../../data';
 import type { ViewDef } from '../../navigation/routes';
 import { easeVar, useTransition } from '../../shell/anim';
+import { CREDIT_COSTS } from '../../services/credits';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
+import type { X4Scan } from '../../store/slices/library';
 import { font, Txt } from '../../theme';
 import { mix } from './mix';
-import { PressScale } from './PressScale';
-import { seenN, subC, subN } from './xray/x4';
+import { countScanTerms, seenN, subC, subN } from './xray/x4';
+import {
+  consumeXrayShareIntent,
+  startXrayRealtimeSync,
+  x4ClearStagedFile,
+  x4DeleteScan,
+  x4PickAndStageImage,
+  x4PickPdfWithRange,
+  x4RunStagedFile,
+} from './xray/x4Actions';
 
-/** .x4-badge i: animation dpu 2s infinite (ease): 70% { 0 0 0 8px transparent } 100% { 0 0 0 0 transparent } from 0 0 0 3px rgba(63,208,138,.25) */
+/** .x4-badge i: 6 px dot with static soft halo ring. */
 function BadgeDot(): React.JSX.Element {
-  const t = useSharedValue(0);
-  useEffect(() => {
-    t.value = withRepeat(withSequence(withTiming(0.7, { duration: 1400, easing: Easing.ease }), withTiming(1, { duration: 600, easing: Easing.ease })), -1);
-  }, [t]);
-  const ring = useAnimatedStyle(() => {
-    const p = t.value;
-    const spread = p <= 0.7 ? 3 + (5 * p) / 0.7 : 8 - (8 * (p - 0.7)) / 0.3;
-    const a = p <= 0.7 ? 0.25 * (1 - p / 0.7) : 0;
-    return { width: 6 + 2 * spread, height: 6 + 2 * spread, borderRadius: 3 + spread, left: -spread, top: -spread, backgroundColor: `rgba(63, 208, 138, ${a.toFixed(4)})` };
-  });
   return (
     <View style={s.badgeI}>
-      <Animated.View style={[s.badgeRing, ring]} />
+      <View
+        style={[
+          s.badgeRing,
+          { width: 12, height: 12, borderRadius: 6, left: -3, top: -3, backgroundColor: 'rgba(63, 208, 138, 0.25)' },
+        ]}
+      />
       <View style={s.badgeDot} />
     </View>
   );
@@ -79,15 +85,160 @@ function ProcBar({ pc, c }: { pc: number; c: string }): React.JSX.Element {
   );
 }
 
+function ProcElapsed({ active }: { active: boolean }): React.JSX.Element {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const id = setInterval(() => {
+      setElapsedSec(Math.max(1, Math.floor((Date.now() - start) / 1000)));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return (
+    <Txt style={s.phSmall}>
+      {elapsedSec > 0 ? `Elapsed ${elapsedSec}s · stay on this screen` : 'About 10 seconds · stay on this screen'}
+    </Txt>
+  );
+}
+
+const INITIAL_SCAN_PAGE_SIZE = 15;
+
+const XrayScanCard = memo(function XrayScanCard({
+  x,
+  seenCount,
+  showDelete,
+}: {
+  x: X4Scan;
+  seenCount: number;
+  showDelete: boolean;
+}): React.JSX.Element {
+  const cardColor = subC(x.s || 'polity');
+  const n = x.ins?.length ?? 0;
+  const termN = countScanTerms(x);
+  const srcLabel = (x.src || 'Scan').split(' · ')[0];
+  const pct = n > 0 ? (seenCount / n) * 100 : 0;
+  return (
+    <Pressable
+      style={({ pressed }) => [s.card, pressed && s.cardPressed]}
+      onPress={() => act('push:xray:' + x.id)}
+      testID={`xrayhome.card.${x.id}`}
+    >
+      <View style={s.th}>
+        <View style={[s.thBar, { backgroundColor: cardColor }]} />
+        <View style={s.thI} />
+        <View style={[s.thI, s.thY]} />
+        <View style={s.thI} />
+        <View style={[s.thI, s.thC]} />
+        <View style={s.thI} />
+        <View style={[s.thI, s.thY]} />
+        <View style={s.thI} />
+      </View>
+      <View style={s.cb}>
+        <View style={s.cbSmall}>
+          <Txt style={s.cbSmallTx}>{`${x.d || ''} · ${srcLabel}`}</Txt>
+          <View style={[s.cbEm, x.isNew && { backgroundColor: cardColor }]}>
+            <Txt style={[s.cbEmTx, x.isNew && s.cbEmTxN]}>{x.isNew ? 'New' : 'Ready'}</Txt>
+          </View>
+        </View>
+        <Txt style={s.cbB} numberOfLines={2}>
+          {x.t}
+        </Txt>
+        <View style={s.ct}>
+          <View style={[s.ctS, s.ctY]}>
+            <View style={[s.ctI, { backgroundColor: '#8A6400' }]} />
+            <Txt style={[s.ctTx, { color: '#8A6400' }]}>{`${n} insight${n === 1 ? '' : 's'}`}</Txt>
+          </View>
+          <View style={[s.ctS, s.ctC]}>
+            <View style={[s.ctI, { backgroundColor: '#0B7FA6' }]} />
+            <Txt style={[s.ctTx, { color: '#0B7FA6' }]}>{`${termN} terms`}</Txt>
+          </View>
+        </View>
+        <View style={s.pr}>
+          <View style={s.prBar}>
+            <View style={[s.prI, { width: `${pct}%` }]} />
+          </View>
+          <Txt style={s.prSmall}>{seenCount ? `${seenCount} of ${n} explored` : 'Not started'}</Txt>
+        </View>
+      </View>
+      <View style={s.cardActs}>
+        {showDelete ? (
+          <Pressable
+            hitSlop={8}
+            style={s.delBtn}
+            onPress={e => {
+              e.stopPropagation?.();
+              x4DeleteScan(x.id);
+            }}
+            accessibilityLabel={`Remove ${x.t}`}
+            testID={`xrayhome.del.${x.id}`}
+          >
+            <Icon name="trash" size={14} color="#8A93A0" />
+          </Pressable>
+        ) : null}
+        <Icon name="chev" size={16} color="#AEB7C3" />
+      </View>
+    </Pressable>
+  );
+});
+
 function XrayhomeScreen(): React.JSX.Element {
   const k = useStore(st => st.x4.sub);
   const B = useStore(st => st.x4.busy);
+  const staged = useStore(st => st.x4.staged);
   const seen = useStore(st => st.x4.seen);
   const XSC = useStore(st => st.XSC);
-  const c = subC(k);
-  const list = XSC.filter(x => x.s === k);
-  const ins = list.reduce((a, x) => a + x.ins.length, 0);
-  const trm = list.reduce((a, x) => a + Object.keys(x.terms).length, 0);
+  const credits = useStore(st => st.me.credits);
+  const pdfRangeDraft = useStore(st => st.pdfRangeDraft);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const uid = getCurrentUid();
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_SCAN_PAGE_SIZE);
+
+  useEffect(() => {
+    if (!live || !uid) return;
+    return startXrayRealtimeSync(uid, !k || k === 'all' ? 'current' : k);
+  }, [live, uid, k]);
+
+  useEffect(() => {
+    if (!live) return;
+    consumeXrayShareIntent();
+  }, [live, pdfRangeDraft]);
+
+  useEffect(() => {
+    setVisibleLimit(INITIAL_SCAN_PAGE_SIZE);
+  }, [k]);
+
+  const activeSubject = k || 'polity';
+  const isAllSub = activeSubject === 'all';
+  const c = isAllSub ? '#1B8AD3' : subC(activeSubject);
+  const subLabel = isAllSub ? 'all' : subN(activeSubject);
+
+  const { subjectCounts, list, ins, trm } = useMemo(() => {
+    const counts: Record<string, number> = { all: XSC.length };
+    const filtered: X4Scan[] = [];
+    let insightSum = 0;
+    let termSum = 0;
+    for (const item of XSC) {
+      const subKey = item.s || 'polity';
+      counts[subKey] = (counts[subKey] || 0) + 1;
+      if (isAllSub || subKey === activeSubject) {
+        filtered.push(item);
+        insightSum += item.ins?.length ?? 0;
+        termSum += countScanTerms(item);
+      }
+    }
+    return { subjectCounts: counts, list: filtered, ins: insightSum, trm: termSum };
+  }, [XSC, isAllSub, activeSubject]);
+
+  const subjectChips: readonly (readonly [string, string])[] = useMemo(
+    () => [...X4SUB.map(([sk, n]) => [sk, n] as const), ['all', 'All'] as const],
+    [],
+  );
+  const visibleList = useMemo(() => list.slice(0, visibleLimit), [list, visibleLimit]);
+  const remainingCount = Math.max(0, list.length - visibleList.length);
   const steps = ['Uploading your ' + (B && B.kind === 'pdf' ? 'PDF' : 'page'), 'Reading the text', 'Spotting key insights', 'Linking statutory terms', 'Writing mentor notes'];
 
   return (
@@ -109,7 +260,7 @@ function XrayhomeScreen(): React.JSX.Element {
           <View style={s.stat}>
             <Txt style={s.statB}>{list.length}</Txt>
             <View style={s.statS}>
-              <Txt style={s.statTx}>{`${subN(k)} scans`}</Txt>
+              <Txt style={s.statTx}>{`${subLabel} scans`}</Txt>
             </View>
           </View>
           <View style={s.stat}>
@@ -130,18 +281,20 @@ function XrayhomeScreen(): React.JSX.Element {
       </View>
 
       <ScrollView horizontal style={s.subs} contentContainerStyle={s.subsC} showsHorizontalScrollIndicator={false}>
-        {X4SUB.map(([sk, n]) => {
-          const on = sk === k;
+        {subjectChips.map(([sk, n]) => {
+          const on = sk === activeSubject;
+          const chipColor = sk === 'all' ? '#1B8AD3' : subC(sk);
+          const count = subjectCounts[sk] || 0;
           return (
             <Pressable
               key={sk}
-              style={[s.sub, on ? { backgroundColor: subC(sk), boxShadow: 'none' } : null]}
+              style={[s.sub, on ? { backgroundColor: chipColor, boxShadow: 'none' } : null]}
               onPress={() => act('x4Sub', sk)}
               accessibilityRole="tab"
               testID={`xrayhome.sub.${sk}`}>
               <Txt style={[s.subTx, on && s.subTxOn]}>{n}</Txt>
               <View style={[s.subEm, on && s.subEmOn]}>
-                <Txt style={[s.subEmTx, on && s.subEmTxOn]}>{XSC.filter(x => x.s === sk).length}</Txt>
+                <Txt style={[s.subEmTx, on && s.subEmTxOn]}>{count}</Txt>
               </View>
             </Pressable>
           );
@@ -159,7 +312,7 @@ function XrayhomeScreen(): React.JSX.Element {
             </View>
             <View style={s.phD}>
               <Txt style={s.phB}>{`X-raying your ${B.kind === 'pdf' ? 'PDF' : 'page'}…`}</Txt>
-              <Txt style={s.phSmall}>About 10 seconds · stay on this screen</Txt>
+              <ProcElapsed active={Boolean(B)} />
             </View>
             <Txt style={[s.pc, { color: c }]}>{`${B.pc}%`}</Txt>
           </View>
@@ -181,6 +334,40 @@ function XrayhomeScreen(): React.JSX.Element {
             );
           })}
         </View>
+      ) : staged ? (
+        <View style={s.drop} testID="xrayhome.staged">
+          <View style={s.stagedHead}>
+            <View style={[s.stagedBadge, { backgroundColor: mix(c, 12, '#FFFFFF') }]}>
+              <Icon name="image" size={14} color={c} />
+              <Txt style={[s.stagedBadgeTx, { color: c }]}>Target Isolated</Txt>
+            </View>
+            <Pressable hitSlop={8} onPress={x4ClearStagedFile} accessibilityLabel="Clear selected image" testID="xrayhome.staged.clear">
+              <Icon name="close" size={16} color="#7A8494" />
+            </Pressable>
+          </View>
+          <Txt style={s.dzB} numberOfLines={1}>
+            {staged.name}
+          </Txt>
+          <Txt style={s.dzSmall}>{`Ready for ${isAllSub ? 'Polity' : subN(activeSubject)} Deep X-Ray · ${CREDIT_COSTS.xray} credits`}</Txt>
+          {staged.uri ? (
+            <View style={s.stagedImgWrap}>
+              <Image source={{ uri: staged.uri }} style={s.stagedImg} resizeMode="contain" />
+            </View>
+          ) : null}
+          <Pressable
+            style={[s.execBtn, { backgroundColor: c }]}
+            onPress={() => {
+              x4RunStagedFile().catch(() => {});
+            }}
+            testID="xrayhome.staged.run"
+          >
+            <Icon name="bolt" size={16} color="#FFFFFF" />
+            <Txt style={s.execBtnTx}>Execute Semantic Analysis</Txt>
+          </Pressable>
+          <Pressable style={s.stagedAlt} onPress={x4ClearStagedFile}>
+            <Txt style={s.stagedAltTx}>Choose a different document</Txt>
+          </Pressable>
+        </View>
       ) : (
         <View style={s.drop}>
           <View style={[s.dz, { borderColor: mix(c, 35, '#DCE4ED'), backgroundColor: mix(c, 5, '#FFFFFF') }]}>
@@ -189,7 +376,11 @@ function XrayhomeScreen(): React.JSX.Element {
             </View>
             <View style={s.dzD}>
               <Txt style={s.dzB}>X-Ray a new page</Txt>
-              <Txt style={s.dzSmall}>Newspaper, textbook or coaching notes — one page or a multi-page PDF.</Txt>
+              <Txt style={s.dzSmall}>
+                {live
+                  ? `Newspaper, textbook or coaching PDF · ${CREDIT_COSTS.xray} credits (${credits} available).`
+                  : 'Newspaper, textbook or coaching notes — one page or a multi-page PDF.'}
+              </Txt>
             </View>
           </View>
           <View style={s.src}>
@@ -200,7 +391,15 @@ function XrayhomeScreen(): React.JSX.Element {
                 ['pdf', 'file', 'PDF'],
               ] as [string, IconName, string][]
             ).map(([kind, ic, label], i) => (
-              <Pressable key={kind} style={[s.srcB, i === 0 && { backgroundColor: c, boxShadow: 'none' }]} onPress={() => act('x4Up', kind)} testID={`xrayhome.up.${kind}`}>
+              <Pressable
+                key={kind}
+                style={[s.srcB, i === 0 && { backgroundColor: c, boxShadow: 'none' }]}
+                onPress={() => {
+                  if (kind === 'pdf') x4PickPdfWithRange().catch(() => {});
+                  else if (kind === 'cam' || kind === 'img') x4PickAndStageImage(kind).catch(() => {});
+                  else act('x4Up', kind);
+                }}
+                testID={`xrayhome.up.${kind}`}>
                 <Icon name={ic} size={20} color={i === 0 ? '#FFFFFF' : c} />
                 <Txt style={[s.srcTx, i === 0 && s.srcTxOn]}>{label}</Txt>
               </Pressable>
@@ -210,62 +409,47 @@ function XrayhomeScreen(): React.JSX.Element {
       )}
 
       <View style={s.muH}>
-        <Txt style={s.muH2}>{`Past ${subN(k)} scans`}</Txt>
+        <Txt style={s.muH2}>{`Past ${subLabel} scans`}</Txt>
         <Txt style={s.muSpan}>{list.length ? 'Newest first' : ''}</Txt>
       </View>
       {list.length ? (
         <View style={s.list}>
-          {list.map(x => {
-            const n = x.ins.length;
-            const sn = seenN(x, seen);
-            return (
-              <PressScale key={x.id} scale={0.985} ms={150} style={s.card} onPress={() => act('push:xray:' + x.id)} testID={`xrayhome.card.${x.id}`}>
-                <View style={s.th}>
-                  <View style={[s.thBar, { backgroundColor: c }]} />
-                  <View style={s.thI} />
-                  <View style={[s.thI, s.thY]} />
-                  <View style={s.thI} />
-                  <View style={[s.thI, s.thC]} />
-                  <View style={s.thI} />
-                  <View style={[s.thI, s.thY]} />
-                  <View style={s.thI} />
-                </View>
-                <View style={s.cb}>
-                  <View style={s.cbSmall}>
-                    <Txt style={s.cbSmallTx}>{`${x.d} · ${x.src.split(' · ')[0]}`}</Txt>
-                    <View style={[s.cbEm, x.isNew && { backgroundColor: c }]}>
-                      <Txt style={[s.cbEmTx, x.isNew && s.cbEmTxN]}>{x.isNew ? 'New' : 'Ready'}</Txt>
-                    </View>
-                  </View>
-                  <Txt style={s.cbB} numberOfLines={2}>
-                    {x.t}
-                  </Txt>
-                  <View style={s.ct}>
-                    <View style={[s.ctS, s.ctY]}>
-                      <View style={[s.ctI, { backgroundColor: '#8A6400' }]} />
-                      <Txt style={[s.ctTx, { color: '#8A6400' }]}>{`${n} insight${n > 1 ? 's' : ''}`}</Txt>
-                    </View>
-                    <View style={[s.ctS, s.ctC]}>
-                      <View style={[s.ctI, { backgroundColor: '#0B7FA6' }]} />
-                      <Txt style={[s.ctTx, { color: '#0B7FA6' }]}>{`${Object.keys(x.terms).length} terms`}</Txt>
-                    </View>
-                  </View>
-                  <View style={s.pr}>
-                    <View style={s.prBar}>
-                      <View style={[s.prI, { width: `${(sn / n) * 100}%` }]} />
-                    </View>
-                    <Txt style={s.prSmall}>{sn ? `${sn} of ${n} explored` : 'Not started'}</Txt>
-                  </View>
-                </View>
-                <Icon name="chev" size={16} color="#AEB7C3" />
-              </PressScale>
-            );
-          })}
+          {visibleList.map(x => (
+            <XrayScanCard
+              key={x.id}
+              x={x}
+              seenCount={seenN(x, seen)}
+              showDelete={Boolean(live || x.isNew)}
+            />
+          ))}
+          {remainingCount > 0 ? (
+            <Pressable
+              style={s.moreBtn}
+              onPress={() => setVisibleLimit(v => v + 20)}
+              testID="xrayhome.showMore"
+            >
+              <Txt style={s.moreBtnTx}>{`Show ${Math.min(20, remainingCount)} more (${remainingCount} remaining)`}</Txt>
+            </Pressable>
+          ) : null}
         </View>
       ) : (
         <View style={s.empty}>
-          <Txt style={s.emptyB}>{`No ${subN(k)} scans yet`}</Txt>
-          <Txt style={s.emptyP}>Scan your first page above — it takes about 10 seconds.</Txt>
+          <Txt style={s.emptyB}>{`No ${subLabel} scans yet`}</Txt>
+          <Txt style={s.emptyP}>Upload a page or PDF above to unlock 3 UPSC extraction layers:</Txt>
+          <View style={s.capList}>
+            <View style={s.capRow}>
+              <View style={[s.capDot, { backgroundColor: '#F2C230' }]} />
+              <Txt style={s.capTx}>Yellow Sentences · Key insights, static links & 5-tab breakdown</Txt>
+            </View>
+            <View style={s.capRow}>
+              <View style={[s.capDot, { backgroundColor: '#0B7FA6' }]} />
+              <Txt style={s.capTx}>Cyan Terms · Constitutional articles & statutory lexicon</Txt>
+            </View>
+            <View style={s.capRow}>
+              <View style={[s.capDot, { backgroundColor: '#2F8A4A' }]} />
+              <Txt style={s.capTx}>Instant Prelims MCQs · Statement-based recall & explanations</Txt>
+            </View>
+          </View>
         </View>
       )}
     </View>
@@ -403,6 +587,16 @@ const s = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     boxShadow: '0px 0px 0px 1px #E6EBF1',
   },
+  cardPressed: { transform: [{ scale: 0.985 }], opacity: 0.94 },
+  moreBtn: {
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    boxShadow: '0px 0px 0px 1px #E6EBF1',
+  },
+  moreBtnTx: { ...font('sans', 700), fontSize: 13, color: '#1B8AD3' },
   th: {
     width: 52,
     height: 66,
@@ -440,6 +634,21 @@ const s = StyleSheet.create({
   empty: { alignItems: 'center', paddingVertical: 24, paddingHorizontal: 20, borderRadius: 18, backgroundColor: '#FFFFFF', boxShadow: '0px 0px 0px 1px #E6EBF1' },
   emptyB: { ...font('book', 500), fontSize: 19, lineHeight: 27.55, color: '#14161C', marginTop: 8, textAlign: 'center' },
   emptyP: { fontSize: 13, lineHeight: 18.85, color: '#7A8494', marginTop: 4, textAlign: 'center' },
+  cardActs: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  delBtn: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F3F6FA' },
+  stagedHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  stagedBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 24, paddingHorizontal: 10, borderRadius: 999 },
+  stagedBadgeTx: { ...font('sans', 700), fontSize: 11 },
+  stagedImgWrap: { marginTop: 10, borderRadius: 12, overflow: 'hidden', backgroundColor: '#F5F7FA', height: 170 },
+  stagedImg: { width: '100%', height: '100%' },
+  execBtn: { marginTop: 12, height: 46, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  execBtnTx: { ...font('sans', 700), fontSize: 14, color: '#FFFFFF' },
+  stagedAlt: { marginTop: 8, paddingVertical: 6, alignItems: 'center' },
+  stagedAltTx: { ...font('sans', 600), fontSize: 12.5, color: '#64748B' },
+  capList: { width: '100%', marginTop: 14, gap: 8 },
+  capRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  capDot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
+  capTx: { flex: 1, fontSize: 12.5, lineHeight: 17.5, color: '#4A515C' },
 });
 
 const view: ViewDef = {

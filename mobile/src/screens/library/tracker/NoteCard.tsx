@@ -12,16 +12,18 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../../actions';
 import { Icon } from '../../../components';
 import { useStore } from '../../../store';
-import { font, Txt } from '../../../theme';
+import { cssColor, font, Txt, useTheme } from '../../../theme';
 import { alpha } from '../mix';
 import { foldKey, srcNames } from './nt';
 import type { NtNote } from './nt';
 
 export function NoteCard({ n }: { n: NtNote }): React.JSX.Element {
+  const t = useTheme();
   const FOLDERS = useStore(s => s.FOLDERS);
   const F = foldKey(n.s, { FOLDERS });
-  const fc = F[1];
-  const u = n.ups.length;
+  const resolved = cssColor(F[1] || '#6C5DD3', t);
+  const fc = resolved.startsWith('var(') ? '#6C5DD3' : resolved;
+  const u = n.ups?.length ?? 0;
   return (
     <Pressable style={c.card} onPress={() => act('push:ntNote:' + n.id)} testID={`note.card.${n.id}`}>
       <View style={[c.glow, { backgroundColor: alpha(fc, 0.08) }]} pointerEvents="none" />

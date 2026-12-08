@@ -73,7 +73,7 @@ const styles = StyleSheet.create({
   },
 });
 
-export function PageHeader({ title, onBack, action, bg, sat, testID }: PageHeaderProps): React.JSX.Element {
+export const PageHeader = React.memo(function PageHeaderImpl({ title, onBack, action, bg, sat, testID }: PageHeaderProps): React.JSX.Element {
   return (
     <View style={styles.ph} testID={testID ? `${testID}.header` : undefined}>
       <Backdrop px={10} tint={bg} />
@@ -93,7 +93,7 @@ export function PageHeader({ title, onBack, action, bg, sat, testID }: PageHeade
       </View>
     </View>
   );
-}
+});
 
 /** Style of the `.ph .act` slot (38 x 38, round, centred) for a view's own Action button. */
 export const pageHeaderActStyle = styles.act;

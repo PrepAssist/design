@@ -29,15 +29,22 @@ const styles = StyleSheet.create({
   clip: { ...StyleSheet.absoluteFill, overflow: 'hidden' },
 });
 
+function isZeroAlphaTint(tint: string): boolean {
+  const m = /rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)/i.exec(tint.trim());
+  return m ? parseFloat(m[1]) === 0 : false;
+}
+
 export function Backdrop({ px, tint, tone = 'light' }: BackdropProps): React.JSX.Element {
   if (Platform.OS === 'android') {
-    // The Android implementation (Dimezis BlurView 2.0.4) renders the whole window content into a
-    // bitmap downscaled 6x and blurs that; sigma = 0.57735 * radius + 0.5 on the small bitmap.
+    // Dimezis BlurView registers an OnPreDrawListener on the root DecorView and captures/blurs
+    // the entire window bitmap on every animated/scrolled frame, causing severe UI-thread jank
+    // during page transitions. Only keep native BlurView where content must be obscured (alpha === 0,
+    // e.g. flashcard answer spoiler); render a lightweight translucent tint elsewhere.
+    if (!isZeroAlphaTint(tint)) {
+      return <View style={[StyleSheet.absoluteFill, { backgroundColor: tint }]} pointerEvents="none" />;
+    }
     const sigmaSmall = (px * PixelRatio.get()) / 6;
     const radius = Math.max(1, Math.min(25, Math.round((sigmaSmall - 0.5) / 0.57735)));
-    // The clip is required: the library paints overlayColor with Canvas.drawColor, which fills the whole
-    // clip, and React Native does not clip a view's drawing to its own bounds. Without this wrapper the
-    // tint floods the entire screen.
     return (
       <View style={styles.clip} pointerEvents="none">
         <BlurView style={StyleSheet.absoluteFill} blurRadius={radius} overlayColor={tint} />

@@ -5,16 +5,27 @@
 type RGBA = [number, number, number, number];
 
 export function parseColor(c: string): RGBA {
-  const s = c.trim();
+  const s = (c || '').trim();
+  if (!s) return [108, 93, 211, 1];
   if (s === 'transparent') return [0, 0, 0, 0];
   if (s[0] === '#') {
-    const h = s.length === 4 ? s.slice(1).split('').map(x => x + x).join('') : s.slice(1);
-    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), h.length >= 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1];
+    const raw = s.slice(1);
+    const h = raw.length === 3 || raw.length === 4 ? raw.slice(0, 3).split('').map(x => x + x).join('') : raw;
+    if (/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(h)) {
+      return [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16),
+        h.length >= 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+      ];
+    }
+    return [108, 93, 211, 1];
   }
   const m = s.match(/rgba?\(([^)]+)\)/);
-  if (!m) throw new Error('parseColor: ' + c);
+  if (!m) return [108, 93, 211, 1];
   const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
-  return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+  if (p.length < 3 || p.slice(0, 3).some(Number.isNaN)) return [108, 93, 211, 1];
+  return [p[0], p[1], p[2], p.length > 3 && !Number.isNaN(p[3]) ? p[3] : 1];
 }
 
 const fmt = ([r, g, b, a]: RGBA): string =>

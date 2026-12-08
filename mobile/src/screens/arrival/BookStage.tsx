@@ -21,6 +21,7 @@ import {
 } from 'react-native';
 import Animated, {
   Easing,
+  cancelAnimation,
   interpolate,
   runOnJS,
   useAnimatedProps,
@@ -43,6 +44,7 @@ import Svg, {
 } from 'react-native-svg';
 import { act } from '../../actions';
 import { Icon, Logo } from '../../components';
+import { isDemoHarnessMode } from '../../services/session';
 import { useAppSize } from '../../shell/AppSize';
 import { useStore } from '../../store';
 import { font } from '../../theme';
@@ -151,10 +153,16 @@ const DUST_SLOW = Array.from({ length: 14 }, (_, i) => ({
 }));
 
 function DustField(): React.JSX.Element {
+  const active = useStore(s => s.stage === 'book');
   const driftA = useSharedValue(0);
   const driftB = useSharedValue(0);
 
   useEffect(() => {
+    if (!active) {
+      cancelAnimation(driftA);
+      cancelAnimation(driftB);
+      return;
+    }
     driftA.value = withRepeat(
       withSequence(
         withTiming(1, { duration: 4800, easing: Easing.inOut(Easing.ease) }),
@@ -171,7 +179,11 @@ function DustField(): React.JSX.Element {
       -1,
       true,
     );
-  }, [driftA, driftB]);
+    return () => {
+      cancelAnimation(driftA);
+      cancelAnimation(driftB);
+    };
+  }, [active, driftA, driftB]);
 
   const layerAStyle = useAnimatedStyle(() => ({
     opacity: 0.5 + 0.45 * Math.sin(Math.PI * driftA.value),
@@ -1130,6 +1142,7 @@ function BookStage(): React.JSX.Element {
   const insets = useInsets();
   const appSize = useAppSize();
   const bkStep = useStore(s => s.bkStep);
+  const stageActive = useStore(s => s.stage === 'book');
   const bk = useStore(s => s.bk);
   const insetsMode = useStore(s => s.insetsMode);
   const sfxOn = useStore(s => s.SFX.on);
@@ -1185,14 +1198,20 @@ function BookStage(): React.JSX.Element {
   const ctlShow = useSharedValue(!isClosed ? 1 : 0);
   const autoProgress = useSharedValue(isZero && bkStep >= 1 && bkStep < 4 ? 1 : 0);
 
-  // Fade in stage on mount + gentle ambient loops
+  // Fade in stage on mount + gentle ambient loops (only while stage === 'book')
   useEffect(() => {
     if (isZero) {
       stageOpacity.value = 1;
+    } else {
+      stageOpacity.value = 0;
+      stageOpacity.value = withTiming(1, { duration: 500, easing: EASE_OUT_VAR });
+    }
+    if (isZero || !stageActive) {
+      cancelAnimation(floatAnim);
+      cancelAnimation(beamAnim);
+      cancelAnimation(dappleAnim);
       return;
     }
-    stageOpacity.value = 0;
-    stageOpacity.value = withTiming(1, { duration: 500, easing: EASE_OUT_VAR });
 
     floatAnim.value = withRepeat(
       withSequence(
@@ -1218,7 +1237,12 @@ function BookStage(): React.JSX.Element {
       -1,
       true,
     );
-  }, [isZero, stageOpacity, floatAnim, beamAnim, dappleAnim]);
+    return () => {
+      cancelAnimation(floatAnim);
+      cancelAnimation(beamAnim);
+      cancelAnimation(dappleAnim);
+    };
+  }, [isZero, stageActive, stageOpacity, floatAnim, beamAnim, dappleAnim]);
 
   // Exit fade + slight zoom out (L220: .stage.exit { opacity: 0; transform: scale(1.04) })
   useEffect(() => {
@@ -1345,10 +1369,10 @@ function BookStage(): React.JSX.Element {
 
   // Auto-open timer after 1400ms on closed book (L5793)
   useEffect(() => {
-    if (isClosed && !isZero) {
+    if (isClosed && !isZero && !isDemoHarnessMode()) {
       const t = setTimeout(() => {
         const st = useStore.getState();
-        if (st.insetsMode === 'zero' || st.stage !== 'book' || st.bkStep !== 0) return;
+        if (st.insetsMode === 'zero' || isDemoHarnessMode() || st.stage !== 'book' || st.bkStep !== 0) return;
         triggerInteractiveOpen();
       }, 1400);
       return () => clearTimeout(t);

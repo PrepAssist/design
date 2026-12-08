@@ -5,6 +5,11 @@ import React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from '../../actions';
 import { SheetFrame, SheetList, SheetListItem } from '../../components';
+import { closeSheet, push } from '../../navigation/nav';
+import { inr } from '../../screens/account/PaymentsScreen';
+import { downloadPaymentInvoiceById } from '../../services/accountHelpers';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { useStore } from '../../store';
 import { font, palettes, Txt } from '../../theme';
 
 const ROWS: [string, string, string][] = [
@@ -14,20 +19,50 @@ const ROWS: [string, string, string][] = [
 ];
 
 function PaymentsSheet(): React.JSX.Element {
+  const payments = useStore(st => st.me.payments);
+  const live = isLiveSession() && !isDemoHarnessMode();
   return (
     <SheetFrame title="Payments" testID="sheet.payments">
       <SheetList>
-        {ROWS.map(([d, t, amt], i) => (
-          <SheetListItem
-            key={t}
-            icon="receipt"
-            title={t}
-            subtitle={`${d} · UPI`}
-            after={<Txt style={s.amt}>{amt}</Txt>}
-            onPress={() => act('toast:Invoice downloaded')}
-            testID={`sheet.payments.${i}`}
-          />
-        ))}
+        {live ? (
+          payments.length > 0 ? (
+            payments.map((p, i) => (
+              <SheetListItem
+                key={p.id}
+                icon="receipt"
+                title={p.t}
+                subtitle={`${p.d} · ${p.m}`}
+                after={<Txt style={s.amt}>{'₹' + inr(p.amt)}</Txt>}
+                onPress={() => downloadPaymentInvoiceById(p.id)}
+                testID={`sheet.payments.${i}`}
+              />
+            ))
+          ) : (
+            <SheetListItem
+              icon="receipt"
+              title="No payments recorded yet"
+              subtitle="Plans and credit packs appear here"
+              after={<Txt style={s.amt}>Upgrade</Txt>}
+              onPress={() => {
+                closeSheet();
+                push('upgrade');
+              }}
+              testID="sheet.payments.empty"
+            />
+          )
+        ) : (
+          ROWS.map(([d, t, amt], i) => (
+            <SheetListItem
+              key={t}
+              icon="receipt"
+              title={t}
+              subtitle={`${d} · UPI`}
+              after={<Txt style={s.amt}>{amt}</Txt>}
+              onPress={() => act('toast:Invoice downloaded')}
+              testID={`sheet.payments.${i}`}
+            />
+          ))
+        )}
       </SheetList>
     </SheetFrame>
   );

@@ -7,7 +7,7 @@ import { MONS } from '../../../data/current';
 export const wordCount = (v: string): number => (v.trim() ? v.trim().split(/\s+/).length : 0);
 
 /** Width of `.mv-wc i` in % (L7883) */
-export const wcPct = (wc: number, limit: number): number => Math.min(100, (wc / limit) * 100);
+export const wcPct = (wc: number, limit: number): number => (limit > 0 ? Math.min(100, (wc / limit) * 100) : 0);
 
 /** fmtShort (L7100): "24 Oct" */
 export const fmtShort = (d: Date): string => d.getDate() + ' ' + MONS[d.getMonth()];
@@ -37,6 +37,10 @@ export function resultQuestion(
   mq: readonly MainsqItem[],
 ): { p: string; m: number; t: string; words: number; custom: boolean } {
   const q0 = mq[0];
+  if (!q0) {
+    const qt = mv?.q?.trim() || 'Mains Answer';
+    return { p: 'GS II', m: 15, t: qt, words: Math.round((mv?.limit || 250) * 0.96), custom: true };
+  }
   const cu = !!(mv && mv.q && mv.q.trim() && mv.q.trim() !== q0.t);
   if (!cu) return { p: q0.p, m: q0.m, t: q0.t, words: 310, custom: false };
   const a = ab.find(x => x.t === mv.q.trim());

@@ -8,35 +8,43 @@
 //   .d-now      margin-top -40, z 2, #fff, radius 22, padding 18 18 16, shadow 0 22 40 -22 rgba(15,60,110,.5)
 //   .d-trio     grid 1.15fr 1fr 1fr, gap 10; buttons radius 18, padding 14 12 12, min-height 150
 //   .d-card     #fff, border 1 #E6EBF1, radius 18
-import React, { useEffect, useRef } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Dimensions, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
-  withRepeat,
-  withSequence,
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Defs, Pattern, Rect, Path, Text as SvgText } from 'react-native-svg';
-import { act } from '../../../actions';
+import { act, resolveInteractiveToolAction } from '../../../actions';
 import { Icon, PenCTA } from '../../../components';
 import type { IconName } from '../../../icons/iconPaths.generated';
 import { BRIEF, COVER, REELS, REVISIONS, SUBJ, TOOLS, WEEK } from '../../../data';
+import { isoD, today } from '../../../env/clock';
+import { computeLiveSyllabusStats, getLiveCurrentAffairs, getLiveReelMeta, getLiveReels, getLiveWeeklyStudyData, subscribeLiveHydration } from '../../../services/bootstrap';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import { computeLiveWeekBars, getLiveRevisions, pickLiveActiveCourse } from '../../../services/studyHelpers';
+import { fetchWeeklyStudyData } from '../../../services/sync';
 import { useStore } from '../../../store';
 import { easeCss, useTransition } from '../../../shell/anim';
 import { font, Txt } from '../../../theme';
-import { dayMonShort, mix, weekTotals } from '../homeLogic';
+import { dayMonShort, weekTotals } from '../homeLogic';
 
 // ---------------------------------------------------------------- animateHome (L6010-L6015)
 
-/** True once animateHome() has run after this element was rendered (data-w / data-h applied). */
+/** Starts at false on mount, then flips true after 60 ms (or when animateHome() increments) so bars animate 0 -> pct cleanly. */
 function useAnimated(): boolean {
   const n = useStore(s => s.homeAnim);
-  const first = useRef(n);
-  return n !== first.current;
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    const tm = setTimeout(() => setReady(true), 60);
+    return () => clearTimeout(tm);
+  }, [n, ready]);
+  return ready;
 }
 
 const easeBar = Easing.bezier(0.3, 1, 0.4, 1);
@@ -106,36 +114,58 @@ export function DLink({ label, onPress, testID }: { label: string; onPress: () =
 
 // ---------------------------------------------------------------- .d-now
 
-/** .d-pulse: 8 px dot with `animation: dpu 2s infinite` (box-shadow 0 0 0 0 rgba(245,160,31,.6) → 70 % 0 0 0 8px transparent). */
+/** .d-pulse: 8 px dot with static soft halo ring (no infinite animation). */
 function Pulse(): React.JSX.Element {
-  const p = useSharedValue(0);
-  useEffect(() => {
-    // timing function `ease` per keyframe segment: 0→70 % (1400 ms), 70→100 % (600 ms)
-    p.value = withRepeat(withSequence(withTiming(1, { duration: 1400, easing: easeCss }), withTiming(2, { duration: 600, easing: easeCss })), -1);
-  }, [p]);
-  const ring = useAnimatedStyle(() => {
-    const spread = p.value <= 1 ? 8 * p.value : 8 * (2 - p.value);
-    const a = p.value <= 1 ? Math.max(0, 0.6 * (1 - p.value)) : 0;
-    return {
-      width: 8 + 2 * spread,
-      height: 8 + 2 * spread,
-      borderRadius: 4 + spread,
-      left: -spread,
-      top: -spread,
-      backgroundColor: `rgba(245,160,31,${a.toFixed(3)})`,
-    };
-  });
   return (
     <View style={styles.pulse}>
-      <Animated.View style={[styles.pulseRing, ring]} />
+      <View
+        style={[
+          styles.pulseRing,
+          { width: 16, height: 16, borderRadius: 8, left: -4, top: -4, backgroundColor: 'rgba(245,160,31,0.22)' },
+        ]}
+      />
       <View style={styles.pulseDot} />
     </View>
   );
 }
 
 export function NowCard(): React.JSX.Element {
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const active = live ? pickLiveActiveCourse() : null;
+
+  if (live) {
+    const subjName = active ? SUBJ[active.subjectKey].n : 'Courses';
+    const title = active ? active.title : 'Start a course';
+    const sub = active ? active.subtitle : 'Browse GS, CSAT & Optional lectures to track progress';
+    const pct = active ? active.pct : 0;
+    const progressLabel = active ? `${pct}% · ${active.remainingMinutes} min left` : '0% · Not started';
+    const ctaLabel = active ? 'Continue lecture' : 'Browse courses';
+    const onPress = () => {
+      act('tab:learn');
+    };
+    return (
+      <Pressable style={styles.now} onPress={onPress}>
+        <View style={styles.nk}>
+          <Pulse />
+          <Txt style={styles.nkT}>Now on your day · {subjName}</Txt>
+        </View>
+        <Txt style={styles.nowH3}>{title}</Txt>
+        <Txt style={styles.nowP}>{sub}</Txt>
+        <View style={styles.pr}>
+          <View style={styles.prTrack}>
+            <GrowW pct={pct} style={styles.prFill} />
+          </View>
+          <Txt style={styles.prT}>{progressLabel}</Txt>
+        </View>
+        <View style={styles.pen}>
+          <PenCTA label={ctaLabel} onPress={onPress} testID="home.continue" />
+        </View>
+      </Pressable>
+    );
+  }
+
   return (
-    <View style={styles.now}>
+    <Pressable style={styles.now} onPress={() => act('tab:learn')}>
       <View style={styles.nk}>
         <Pulse />
         <Txt style={styles.nkT}>Now on your day · Indian Polity</Txt>
@@ -149,24 +179,42 @@ export function NowCard(): React.JSX.Element {
         <Txt style={styles.prT}>65% · 18 min left</Txt>
       </View>
       <View style={styles.pen}>
-        <PenCTA label="Continue lecture" onPress={() => act('push:lesson')} testID="home.continue" />
+        <PenCTA label="Continue lecture" onPress={() => act('tab:learn')} testID="home.continue" />
       </View>
-    </View>
+    </Pressable>
   );
 }
 
 // ---------------------------------------------------------------- Today .d-trio
 
 export function Today({ title }: { title: string }): React.JSX.Element {
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveCa = live ? getLiveCurrentAffairs(isoD(today())) : [];
+  const storiesCount = live ? liveCa.length : 6;
   const quiz = useStore(s => s.quiz) as { sub?: Record<string, unknown> } | null;
   const revDone = useStore(s => s.revDone);
+  const nt = useStore(s => s.NT);
+  const caRead = useStore(s => s.ca.read);
   const done = quiz && quiz.sub ? Object.keys(quiz.sub).length : 0;
-  const revLeft = REVISIONS.length - revDone.size;
+  const liveRevs = live ? getLiveRevisions(nt) : null;
+  const revLeft = live
+    ? Math.max(0, (liveRevs?.length ?? 0) - revDone.size)
+    : Math.max(0, REVISIONS.length - revDone.size);
+  const readCaCount = live ? liveCa.filter(a => caRead.has(a.id)).length : 0;
   // tasks L6051-L6055: d = done >= 10, !revLeft, false
-  const nDone = (done >= 10 ? 1 : 0) + (!revLeft ? 1 : 0);
+  const nDone = live
+    ? (done >= 10 ? 1 : 0) + ((liveRevs?.length ?? 0) > 0 && revLeft === 0 ? 1 : 0) + (storiesCount > 0 && readCaCount >= storiesCount ? 1 : 0)
+    : (done >= 10 ? 1 : 0) + (!revLeft ? 1 : 0);
+  const remMins = Math.round(Math.max(0, 10 - done) * 1.2) + revLeft * 8 + Math.max(0, storiesCount - readCaCount) * 4;
+  const liveRightText =
+    remMins <= 0
+      ? `${nDone} of 3 done · all caught up`
+      : remMins >= 60
+        ? `${nDone} of 3 done · about ${Math.floor(remMins / 60)} h ${remMins % 60} m`
+        : `${nDone} of 3 done · about ${remMins} m`;
   return (
     <View style={styles.sec28}>
-      <DH title={title} hc="c-b" icon="calendar" right={<DHSpan>{`${nDone} of 4 done · about 2 h 10 m`}</DHSpan>} />
+      <DH title={title} hc="c-b" icon="calendar" right={<DHSpan>{live ? liveRightText : `${nDone} of 4 done · about 2 h 10 m`}</DHSpan>} />
       <View style={styles.trio}>
         <Pressable style={[styles.tb, styles.t1]} onPress={() => act('quiz')} testID="home.today.quiz">
           <View style={styles.omr}>
@@ -198,7 +246,7 @@ export function Today({ title }: { title: string }): React.JSX.Element {
               <View style={styles.npI} />
             </View>
           </View>
-          <Txt style={styles.tbB}>6</Txt>
+          <Txt style={styles.tbB}>{storiesCount}</Txt>
           <Txt style={styles.tbS}>Stories</Txt>
           <Txt style={styles.tbSm}>current affairs</Txt>
         </Pressable>
@@ -219,6 +267,14 @@ function IdxCard({ style }: { style: object }): React.JSX.Element {
 // ---------------------------------------------------------------- Daily Briefing
 
 export function Brief({ now }: { now: Date }): React.JSX.Element {
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveArticles = live ? getLiveCurrentAffairs() : [];
+  const briefRows = live
+    ? liveArticles.slice(0, 3).map(a => ({ id: a.id, title: a.t, gs: a.gs, topic: a.topic }))
+    : BRIEF;
+  const readMins = live
+    ? liveArticles.slice(0, 3).reduce((sum, a) => sum + (a.min || 4), 0)
+    : 22;
   return (
     <View style={styles.sec20}>
       <View style={[styles.card, styles.brief]}>
@@ -226,7 +282,7 @@ export function Brief({ now }: { now: Date }): React.JSX.Element {
           <View>
             <Txt style={styles.bmSmall}>The PrepAssist</Txt>
             <Txt style={styles.bmB}>Daily Briefing</Txt>
-            <Txt style={styles.bmSpan}>{dayMonShort(now)} · 3 stories · 22 min read</Txt>
+            <Txt style={styles.bmSpan}>{dayMonShort(now)} · {briefRows.length} stories · {readMins} min read</Txt>
           </View>
           <Svg width={58} height={50} viewBox="0 0 64 56">
             <Rect x={6} y={6} width={46} height={44} rx={4} fill="#fff" stroke="#E08A12" strokeWidth={2} />
@@ -235,17 +291,26 @@ export function Brief({ now }: { now: Date }): React.JSX.Element {
             <Path d="M52 18h6v26a6 6 0 0 1-6 6" fill="none" stroke="#E08A12" strokeWidth={2} />
           </Svg>
         </View>
-        {BRIEF.map((b, i) => (
-          <Pressable key={b.id} style={[styles.bRow, i > 0 && styles.bRowLine]} onPress={() => act('article:' + b.id)} testID={`home.brief.${b.id}`}>
+        {briefRows.length === 0 ? (
+          <View style={styles.bRow}>
             <View style={styles.flex1}>
-              <Txt style={styles.bRowB}>{b.title}</Txt>
-              <Txt style={styles.bRowS}>
-                {b.gs} · {b.topic}
-              </Txt>
+              <Txt style={styles.bRowB}>No briefing stories yet</Txt>
+              <Txt style={styles.bRowS}>Check Current Affairs for today’s UPSC updates</Txt>
             </View>
-            <Icon name="chev" size={16} color="#AEB7C3" />
-          </Pressable>
-        ))}
+          </View>
+        ) : (
+          briefRows.map((b, i) => (
+            <Pressable key={b.id} style={[styles.bRow, i > 0 && styles.bRowLine]} onPress={() => act('article:' + b.id)} testID={`home.brief.${b.id}`}>
+              <View style={styles.flex1}>
+                <Txt style={styles.bRowB}>{b.title}</Txt>
+                <Txt style={styles.bRowS}>
+                  {b.gs} · {b.topic}
+                </Txt>
+              </View>
+              <Icon name="chev" size={16} color="#AEB7C3" />
+            </Pressable>
+          ))
+        )}
         <Pressable style={[styles.bRow, styles.bRowLine, styles.more]} onPress={() => act('tab:current')} testID="home.brief.more">
           <Txt style={styles.moreT}>All of today’s current affairs</Txt>
           <Icon name="arrow" size={16} color="#1B8AD3" />
@@ -257,50 +322,69 @@ export function Brief({ now }: { now: Date }): React.JSX.Element {
 
 // ---------------------------------------------------------------- Reels
 
-export function Reels(): React.JSX.Element {
+const REEL_CARD_WIDTH = Math.round(Dimensions.get('window').width * 0.35);
+const REEL_CARD_HEIGHT = Math.round(REEL_CARD_WIDTH * (16 / 9));
+
+export function Reels(): React.JSX.Element | null {
   const seen = useStore(s => s.reelSeen);
   const open = useStore(s => s.reel.on);
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+  const activeReels = isLiveSession() && !isDemoHarnessMode() ? getLiveReels() : REELS;
   // reelClose (L6395) refreshes the .seen classes 300 ms after closing; the list is not re-rendered while the viewer is open
   const shown = useRef(seen);
   if (!open) shown.current = seen;
+  if (activeReels.length === 0) return null;
   return (
     <View style={styles.sec28}>
-      <DH title="Reels" hc="c-p" icon="play" right={<DHSpan>60-second concepts</DHSpan>} />
+      <DH
+        title="Latest Reels"
+        hc="c-p"
+        icon="play"
+        right={
+          <Pressable onPress={() => act('reel:0')} hitSlop={8} testID="home.reels.watchAll">
+            <Txt style={styles.moreT}>Watch All</Txt>
+          </Pressable>
+        }
+      />
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         style={styles.reelsScroll}
         contentContainerStyle={styles.reels}
-        snapToInterval={142}
+        snapToInterval={REEL_CARD_WIDTH + 12}
         snapToAlignment="start"
         decelerationRate="fast"
       >
-        {REELS.map((r, i) => {
-          const hex = SUBJ[r.s].hex;
+        {activeReels.map((r, i) => {
+          const meta = getLiveReelMeta(r.id);
+          const posterUri = meta?.playbackId
+            ? `https://image.mux.com/${meta.playbackId}/thumbnail.png?time=1`
+            : meta?.thumbnailUrl;
           return (
             <Pressable
               key={r.id}
               onPress={() => act('reel:' + i)}
               accessibilityLabel={`Play reel: ${r.t}`}
               testID={`home.reel.${i}`}
-              style={[
-                styles.reel,
-                {
-                  backgroundImage: `linear-gradient(165deg, ${mix(hex, 0.78, '#FFFFFF')}, ${hex} 50%, ${mix(hex, 0.6, '#0B1530')})`,
-                  boxShadow: `0px 12px 20px -14px ${hex}`,
-                },
-                shown.current.has(r.id) && styles.reelSeen,
-              ]}
+              style={styles.reel}
             >
-              <View style={styles.rs}>
-                <View style={styles.rsDot} />
-                <Txt style={styles.rsT}>{SUBJ[r.s].n}</Txt>
-              </View>
-              <Txt style={styles.rk}>{r.k}</Txt>
-              <Txt style={styles.rt}>{r.t}</Txt>
-              <View style={styles.rd}>
-                <Icon name="play" size={11} color="#fff" />
-                <Txt style={styles.rdT}>{r.d}</Txt>
+              <View style={StyleSheet.absoluteFill}>
+                {posterUri ? (
+                  <Image source={{ uri: posterUri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                ) : (
+                  <View style={[StyleSheet.absoluteFill, styles.reelFallbackBg]} />
+                )}
+                <View style={styles.reelPlayWrap}>
+                  <View style={styles.reelPlayCircle}>
+                    <Icon name="play" size={15} color="rgba(255,255,255,0.95)" />
+                  </View>
+                </View>
+                <View style={styles.reelOverlay}>
+                  <Txt style={styles.reelTitle} numberOfLines={2}>
+                    {r.t}
+                  </Txt>
+                </View>
               </View>
             </Pressable>
           );
@@ -369,7 +453,43 @@ function Ring({ r, color, v, delay }: { r: number; color: string; v: number; del
 }
 
 export function Progress({ title }: { title: string }): React.JSX.Element {
-  const { hh, mm, max } = weekTotals();
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const uid = getCurrentUid();
+  const sylDone = useStore(s => s.sylDone);
+  const [weeklyRows, setWeeklyRows] = useState<Array<{ dateStr: string; studyMinutes: number }>>(() =>
+    live ? getLiveWeeklyStudyData() : [],
+  );
+
+  useEffect(() => {
+    if (!live || !uid) return;
+    let alive = true;
+    fetchWeeklyStudyData(uid).then(rows => {
+      if (alive && rows.length > 0) setWeeklyRows(rows);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [live, uid]);
+
+  const effectiveWeeklyRows = live
+    ? weeklyRows.length > 0
+      ? weeklyRows
+      : getLiveWeeklyStudyData()
+    : [];
+  const fallbackTotals = weekTotals();
+  const liveTotals = live ? computeLiveWeekBars(effectiveWeeklyRows) : null;
+  const hh = liveTotals ? liveTotals.hh : fallbackTotals.hh;
+  const mm = liveTotals ? liveTotals.mm : fallbackTotals.mm;
+  const max = liveTotals ? liveTotals.max : fallbackTotals.max;
+  const weekItems = liveTotals ? liveTotals.bars : WEEK;
+  const deltaLabel = liveTotals ? liveTotals.deltaLabel : '1 h 10 m more than last week';
+
+  const liveStats = live ? computeLiveSyllabusStats(sylDone) : null;
+  const coverItems = liveStats
+    ? COVER.map(c => ({ k: c.k, v: liveStats.bySubject[c.k] ?? 0 }))
+    : COVER;
+  const overallCov = liveStats ? liveStats.overallPct : 43;
+
   return (
     <View style={styles.sec28}>
       <DH title={title} hc="c-g" icon="chart" right={<DLink label="Details" onPress={() => act('tab:profile')} testID="home.progress.details" />} />
@@ -383,11 +503,11 @@ export function Progress({ title }: { title: string }): React.JSX.Element {
           </View>
           <View style={styles.wkEm}>
             <Icon name="arrow" size={11} color="#1F8A5B" style={styles.rot90} />
-            <Txt style={styles.wkEmT}>1 h 10 m more than last week</Txt>
+            <Txt style={styles.wkEmT}>{deltaLabel}</Txt>
           </View>
         </View>
         <View style={styles.ink}>
-          {WEEK.map((w, i) => (
+          {weekItems.map((w, i) => (
             <View key={i} style={styles.inkCol}>
               <Txt style={[styles.inkD, w.today ? styles.inkDOn : null]}>{w.d}</Txt>
               <View style={[styles.pg, w.today ? styles.pgOn : null]}>
@@ -399,9 +519,9 @@ export function Progress({ title }: { title: string }): React.JSX.Element {
           ))}
         </View>
         <View style={styles.cov2}>
-          <View accessibilityLabel="Syllabus coverage 43%">
+          <View accessibilityLabel={`Syllabus coverage ${overallCov}%`}>
             <Svg width={140} height={140} viewBox="0 0 140 140">
-              {COVER.map((c, i) => {
+              {coverItems.map((c, i) => {
                 const r = 64 - i * 9;
                 return (
                   <React.Fragment key={c.k}>
@@ -411,13 +531,13 @@ export function Progress({ title }: { title: string }): React.JSX.Element {
                 );
               })}
               <SvgText x={70} y={74} textAnchor="middle" fill="#14161C" fontSize={22} fontFamily={font('serif', 800).fontFamily}>
-                43%
+                {overallCov}%
               </SvgText>
             </Svg>
           </View>
           <View style={styles.flex1}>
             <Txt style={styles.legSmall}>Syllabus coverage</Txt>
-            {COVER.map(c => (
+            {coverItems.map(c => (
               <Pressable key={c.k} style={styles.legRow} onPress={() => act('qbank:' + c.k)} testID={`home.coverage.${c.k}`}>
                 <View style={[styles.legI, { backgroundColor: SUBJ[c.k].hex }]} />
                 <Txt style={styles.legT}>{SUBJ[c.k].n}</Txt>
@@ -457,7 +577,7 @@ export function Tools({ title }: { title: string }): React.JSX.Element {
             </View>
             <View style={styles.tgr}>
               {TOOLS.filter(x => x.g === g).map(x => (
-                <Pressable key={x.id} style={styles.tool} onPress={() => act('tool:' + x.id)} testID={`home.tool.${x.id}`}>
+                <Pressable key={x.id} style={styles.tool} onPress={() => act(resolveInteractiveToolAction(x.id))} testID={`home.tool.${x.id}`}>
                   {({ pressed }) => (
                     <>
                       <View style={[styles.ti, { backgroundColor: TG[g].bg }, pressed && styles.tiPressed]}>
@@ -578,16 +698,14 @@ const styles = StyleSheet.create({
   moreT: { ...font('sans', 600), fontSize: 13.5, lineHeight: 19.575, color: '#1B8AD3' },
   // Reels
   reelsScroll: { marginHorizontal: -20 },
-  reels: { paddingHorizontal: 20, paddingBottom: 4, gap: 10 },
-  reel: { width: 132, height: 176, padding: 12, borderRadius: 16 },
+  reels: { paddingHorizontal: 20, paddingBottom: 4, gap: 12 },
+  reel: { width: REEL_CARD_WIDTH, height: REEL_CARD_HEIGHT, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#E6EBF1', backgroundColor: '#0F172A' },
   reelSeen: { opacity: 0.55 },
-  rs: { flexDirection: 'row', alignItems: 'center', gap: 6, opacity: 0.85 },
-  rsDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#fff' },
-  rsT: { ...font('sans', 600), fontSize: 10.5, lineHeight: 15.225, color: '#fff' },
-  rk: { ...font('book', 400, true), fontSize: 28, lineHeight: 28, color: '#fff', marginTop: 'auto' },
-  rt: { ...font('sans', 600), fontSize: 12.5, lineHeight: 16.25, color: '#fff', marginTop: 6 },
-  rd: { flexDirection: 'row', alignItems: 'center', gap: 5, opacity: 0.75, marginTop: 8 },
-  rdT: { fontSize: 11.5, lineHeight: 16.675, color: '#fff' },
+  reelFallbackBg: { backgroundColor: '#1E1B4B' },
+  reelPlayWrap: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, justifyContent: 'center', alignItems: 'center' },
+  reelPlayCircle: { width: 34, height: 34, borderRadius: 17, borderWidth: 1.8, borderColor: 'rgba(255,255,255,0.9)', justifyContent: 'center', alignItems: 'center', paddingLeft: 2 },
+  reelOverlay: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 12, paddingTop: 32, backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,0.88))' },
+  reelTitle: { ...font('sans', 700), fontSize: 12, lineHeight: 16, color: '#FFFFFF' },
   // Progress
   prog: { padding: 18 },
   wkh: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },

@@ -8,6 +8,7 @@
 //   - navigator.vibrate (byPay L7611, meTog L7621, planMagic L10760): CONTRACT.md section 10 forbids haptics.
 //   - meTog('motion') toggles class `calm` on <html> (L7624): the `html.calm` rules restyle every area;
 //     there is no shell hook for a global "calm" flag. Reported as blocked; S.me.motion is still kept.
+import { Platform } from 'react-native';
 import {
   closeAllPages,
   closeSheet,
@@ -19,7 +20,7 @@ import {
   setTopArg,
   toast,
 } from '../navigation/nav';
-import { getS, setS } from '../store';
+import { getS, resetStore, setS } from '../store';
 import type { Me, Payment } from '../store/slices/account';
 import { fmtShort } from '../screens/account/mePage';
 import { buyItem, planMagicSparks } from '../screens/account/buy';
@@ -29,12 +30,55 @@ import { today } from '../env/clock';
 // read at call time only (index imports this file): CONTRACT.md section 7 "cross-area functions"
 import { fns as crossFns } from './index';
 import type { CrossFns, HandlerMap, ShellHooks } from './types';
+import { deleteUser, signOut as firebaseSignOut, updateProfile } from 'firebase/auth';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { auth, db } from '../services/firebase';
+import { teardownUserListeners } from '../services/bootstrap';
+import { createRazorpayOrderAPI, verifyRazorpayPaymentAPI } from '../services/api';
+import { persistSettingsPrefs } from '../services/accountHelpers';
+import { fetchUserPayments } from '../services/sync';
+import {
+  IOS_SUB_IDS,
+  mapPurchaseTargetToSku,
+  purchaseProduct,
+  purchaseSubscription,
+  restoreUserPurchases,
+} from '../services/iap';
+import { registerPushNotifications, scheduleStudyReminders } from '../services/pushNotifications';
+import { hasNativeModule } from '../services/nativeAvailability';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession, setSessionUid, toFriendlyError } from '../services/session';
+import { clearSingularUserDetails, SingularEvents, trackSingularRevenue, unsetSingularCustomUserId } from '../services/singular';
 
 const wait = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 const setMe = (patch: Partial<Me> | ((m: Me) => Partial<Me>)): void =>
   setS(s => ({
     me: { ...s.me, ...(typeof patch === 'function' ? patch(s.me) : patch) },
   }));
+
+function buildMePatchFromSnapshot(
+  uData: Record<string, unknown> | null,
+  refreshedPayments: Payment[],
+): Partial<Me> {
+  const nextPatch: Partial<Me> = {};
+  if (refreshedPayments.length > 0) {
+    nextPatch.payments = refreshedPayments;
+  }
+  if (uData) {
+    const nextRawTier = String(uData.tier || 'free').toLowerCase();
+    const nextPlan: PlanId =
+      nextRawTier === 'ultimate' ? 'ultimate' : nextRawTier === 'pro' ? 'pro' : 'free';
+    nextPatch.plan = nextPlan;
+    nextPatch.rawTier = nextRawTier;
+    if (typeof uData.credits === 'number') {
+      nextPatch.credits = uData.credits;
+    }
+    nextPatch.vault = Boolean(uData.hasCloudNotes || uData.cloudVault || nextPlan !== 'free');
+    if (typeof uData.storageLimitBytes === 'number') {
+      nextPatch.storageLimitBytes = uData.storageLimitBytes;
+    }
+  }
+  return nextPatch;
+}
 const top = () => {
   const st = getS().stack;
   return st[st.length - 1];
@@ -105,13 +149,42 @@ export function applyBuy(kind: string, id: string): void {
     setTimeout(() => planMagic(getS().me.plan), 650);
 }
 
-const logout = (): void => {
+const logout = async (): Promise<void> => {
   closeSheet();
-  // S.tab = 'home' (L6990): the tab is a base field written through nav only; setTab is the nav writer.
+  stStop();
+  if (isLiveSession() && !isDemoHarnessMode()) {
+    teardownUserListeners();
+    unsetSingularCustomUserId();
+    clearSingularUserDetails();
+    try {
+      if (hasNativeModule('RNGoogleSignin')) {
+        const { GoogleSignin } = require('@react-native-google-signin/google-signin') as typeof import('@react-native-google-signin/google-signin');
+        await GoogleSignin.signOut().catch(() => { });
+      }
+    } catch {
+      // Native Google Sign-In module unavailable
+    }
+    await firebaseSignOut(auth).catch(() => { });
+    const safeStorage = require('../services/safeStorage').default as {
+      removeItem: (k: string) => Promise<void>;
+    };
+    safeStorage.removeItem('prepassist_trusted_device_token').catch(() => {});
+    setSessionUid(null);
+    resetStore();
+    setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
+  }
   setTab('home');
   go('auth');
   toast('You’ve been logged out', 'logout');
 };
+
+async function deleteCollectionDocs(colRef: ReturnType<typeof collection>): Promise<void> {
+  const snap = await getDocs(colRef).catch(() => null);
+  if (!snap || snap.empty) return;
+  const batch = writeBatch(db);
+  snap.docs.forEach(d => batch.delete(d.ref));
+  await batch.commit().catch(() => { });
+}
 
 const TOG_NAMES: Record<string, string> = {
   haptics: 'Haptic feedback',
@@ -156,6 +229,10 @@ export const handlers: HandlerMap = {
     if (l !== 'en' && l !== 'hi') return;
     setS({ lang: l });
     closeSheet();
+    const uid = getCurrentUid();
+    if (isLiveSession() && !isDemoHarnessMode() && uid) {
+      setDoc(doc(db, 'users', uid), { language: l }, { merge: true }).catch(() => { });
+    }
     toast(l === 'hi' ? 'भाषा: हिन्दी' : 'Language: English', 'globe');
   },
 
@@ -184,10 +261,173 @@ export const handlers: HandlerMap = {
   byPay: async x => {
     if (x === undefined) return;
     const [k, id] = x.split(':');
+    const it = buyItem(k, id);
+    if (!it) return;
+
+    if (isDemoHarnessMode() || !isLiveSession()) {
+      if (!isDemoHarnessMode() && !isLiveSession()) {
+        toast('Please sign in to complete a purchase', 'x');
+        return;
+      }
+      setS({ buyStep: 'wait' });
+      await wait(1500);
+      applyBuy(k, id);
+      setS({ buyStep: 'done' });
+      return;
+    }
+
+    const uid = getCurrentUid();
+    if (!uid) return;
+    const s = getS();
     setS({ buyStep: 'wait' });
-    await wait(1500);
-    applyBuy(k, id);
-    setS({ buyStep: 'done' });
+
+    try {
+      if (Platform.OS === 'ios') {
+        const sku = mapPurchaseTargetToSku(k, k === 'pack' ? String(it.credits) : id);
+        if (IOS_SUB_IDS.includes(sku)) {
+          await purchaseSubscription(sku);
+        } else {
+          await purchaseProduct(sku);
+        }
+        return;
+      }
+
+      // Android Razorpay checkout flow
+      const amountPaise = Math.round(it.p * 100);
+      const order = await createRazorpayOrderAPI({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt: `receipt_${uid.slice(0, 10)}_${Date.now()}`,
+      });
+
+      if (!hasNativeModule('RNRazorpayCheckout')) {
+        throw new Error('Razorpay checkout requires rebuilding the Android native binary.');
+      }
+      const { default: RazorpayCheckout } = require('react-native-razorpay') as {
+        default: { open: (opts: Record<string, unknown>) => Promise<unknown> };
+      };
+      const checkoutRes = (await RazorpayCheckout.open({
+        description: `${it.n} Access`,
+        currency: 'INR',
+        key: 'rzp_live_T50sCCcuIGMoAb',
+        amount: order.amount,
+        name: 'PrepAssist',
+        order_id: order.id,
+        prefill: {
+          email: s.user.email || '',
+          contact: s.me.phone || '',
+          name: s.user.name || 'Aspirant',
+        },
+        theme: { color: '#1B8AD3' },
+      })) as { razorpay_payment_id: string; razorpay_signature?: string };
+
+      const recipientEmail = s.user.email || auth.currentUser?.email || '';
+      const recipientName = s.user.name || auth.currentUser?.displayName || '';
+      await verifyRazorpayPaymentAPI({
+        paymentId: checkoutRes.razorpay_payment_id,
+        orderId: order.id,
+        signature: checkoutRes.razorpay_signature || '',
+        userEmail: recipientEmail,
+        userName: recipientName,
+        planName: it.n,
+        amount: it.p,
+        userId: uid,
+      });
+
+      const [userSnap, existingPaySnap] = await Promise.all([
+        getDoc(doc(db, 'users', uid)),
+        getDoc(doc(db, 'payments', checkoutRes.razorpay_payment_id)),
+      ]).catch(() => [null, null] as const);
+      const payData = existingPaySnap?.exists()
+        ? (existingPaySnap.data() as Record<string, unknown>)
+        : null;
+      const alreadyCredited = Boolean(
+        payData &&
+          payData.paymentId === checkoutRes.razorpay_payment_id &&
+          payData.status === 'SUCCESS',
+      );
+      const uData = userSnap?.exists() ? (userSnap.data() as Record<string, unknown>) : null;
+      const curCredits = Number(uData?.credits ?? s.me.credits ?? 0);
+      const userPayload: Record<string, unknown> = {
+        credits: alreadyCredited ? curCredits : curCredits + (it.credits || 0),
+        zeroCreditsEmailSent: false,
+      };
+      if (id === 'vault' || k === 'vault') {
+        const legacyHasCloudNotes = Boolean(
+          uData ? uData.hasCloudNotes : s.me.plan === 'free' && s.me.vault,
+        );
+        const curExtraBytes = Number(uData?.storageLimitBytes ?? s.me.storageLimitBytes ?? 0);
+        userPayload.hasCloudNotes = true;
+        userPayload.storageLimitBytes =
+          legacyHasCloudNotes && !curExtraBytes
+            ? 2 * 1024 * 1024 * 1024
+            : curExtraBytes + 1024 * 1024 * 1024;
+      } else if (k === 'plan') {
+        userPayload.tier = id;
+      }
+
+      const beforePlan = getS().me.plan;
+      await Promise.all([
+        setDoc(doc(db, 'users', uid), userPayload, { merge: true }),
+        setDoc(doc(db, 'payments', checkoutRes.razorpay_payment_id), {
+          userId: uid,
+          amount: it.p,
+          currency: 'INR',
+          planName: it.n,
+          k: id === 'vault' || k === 'vault' ? 'vault' : k === 'pack' ? 'pack' : id,
+          itemType: id === 'vault' || k === 'vault' ? 'storage' : k === 'pack' ? 'credits' : 'plan',
+          platform: 'android',
+          provider: 'razorpay',
+          status: 'SUCCESS',
+          orderId: order.id,
+          paymentId: checkoutRes.razorpay_payment_id,
+          signature: checkoutRes.razorpay_signature || '',
+          date: Date.now(),
+          credits: it.credits || 0,
+        }),
+      ]);
+
+      trackSingularRevenue(
+        k === 'plan' ? SingularEvents.sngSubscribe : SingularEvents.sngEcommercePurchase,
+        'INR',
+        it.p,
+        { plan: it.n, paymentId: checkoutRes.razorpay_payment_id },
+      );
+
+      const mergedUserData: Record<string, unknown> = {
+        ...(uData || {}),
+        ...userPayload,
+      };
+      const nextPatch = buildMePatchFromSnapshot(mergedUserData, getS().me.payments);
+      setMe(nextPatch);
+      setS({ buyStep: 'done' });
+      fetchUserPayments(uid)
+        .then(refreshedPayments => {
+          setMe({ payments: refreshedPayments as Payment[] });
+        })
+        .catch(() => {});
+      if (k === 'plan' && id !== 'vault' && nextPatch.plan && nextPatch.plan !== beforePlan) {
+        setTimeout(() => planMagic(nextPatch.plan!), 650);
+      }
+    } catch (err: unknown) {
+      setS({ buyStep: 'confirm' });
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const rawCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      const isCancelled =
+        rawMsg.toLowerCase().includes('cancel') ||
+        rawCode.toLowerCase().includes('cancel');
+      const isIosDevUnavailable =
+        Platform.OS === 'ios' &&
+        typeof __DEV__ !== 'undefined' &&
+        __DEV__ &&
+        rawMsg.includes('E_DEVELOPER_ERROR');
+      if (!isCancelled && !isIosDevUnavailable) {
+        toast(toFriendlyError(err, 'Payment could not be completed.'), 'x');
+      }
+    }
   },
   byReceipt: () => {
     closeSheet();
@@ -195,12 +435,40 @@ export const handlers: HandlerMap = {
   },
   restore: async () => {
     toast('Checking your store account…', 'refresh');
-    await wait(1200);
-    const n = getS().me.payments.length;
-    toast(
-      n ? 'Purchases restored' : 'No previous purchases found',
-      n ? 'check' : 'x',
-    );
+    const uid = getCurrentUid();
+    if (isDemoHarnessMode() || !uid) {
+      await wait(1200);
+      const n = getS().me.payments.length;
+      toast(
+        n ? 'Purchases restored' : 'No previous purchases found',
+        n ? 'check' : 'x',
+      );
+      return;
+    }
+    try {
+      let restored = 0;
+      if (Platform.OS === 'ios') {
+        restored = await restoreUserPurchases();
+      }
+      const [syncedPayments, userSnap] = await Promise.all([
+        fetchUserPayments(uid).catch(() => [] as Payment[]),
+        getDoc(doc(db, 'users', uid)).catch(() => null),
+      ]);
+      const nextPatch = buildMePatchFromSnapshot(
+        userSnap?.exists() ? (userSnap.data() as Record<string, unknown>) : null,
+        syncedPayments,
+      );
+      if (Object.keys(nextPatch).length > 0) {
+        setMe(nextPatch);
+      }
+      const count = restored || syncedPayments.length;
+      toast(
+        count > 0 ? 'Purchases restored' : 'No previous purchases found',
+        count > 0 ? 'check' : 'x',
+      );
+    } catch (err) {
+      toast(toFriendlyError(err, 'Could not restore purchases.'), 'x');
+    }
   },
   /** L7614. The input's value arrives as el.value (the screen owns the TextInput). */
   wlSave: (_x, el) => {
@@ -212,6 +480,10 @@ export const handlers: HandlerMap = {
       return;
     }
     setS(s => ({ user: { ...s.user, first: v } }));
+    const uid = getCurrentUid();
+    if (isLiveSession() && !isDemoHarnessMode() && uid) {
+      updateDoc(doc(db, 'users', uid), { displayFirst: v }).catch(() => { });
+    }
     toast('Display name saved', 'check');
   },
   acEdit: () => setMe({ edit: true }),
@@ -224,14 +496,85 @@ export const handlers: HandlerMap = {
     if (n)
       setS(s => ({ user: { ...s.user, name: n, first: n.split(' ')[0] } }));
     setMe(ph ? { phone: ph, edit: false } : { edit: false });
+    const uid = getCurrentUid();
+    if (isLiveSession() && !isDemoHarnessMode() && uid) {
+      if (n && auth.currentUser) {
+        updateProfile(auth.currentUser, { displayName: n }).catch(() => { });
+      }
+      setDoc(
+        doc(db, 'users', uid),
+        {
+          ...(n ? { fullName: n } : {}),
+          ...(ph ? { phoneNumber: ph } : {}),
+        },
+        { merge: true },
+      ).catch(() => { });
+    }
     toast('Personal details updated', 'check');
   },
   delAsk: () => openSheet('delAsk'),
   delGo: async () => {
     closeSheet();
     toast('Deleting your account…', 'trash');
-    await wait(1000);
-    logout();
+    const uid = getCurrentUid();
+    if (isDemoHarnessMode() || !isLiveSession() || !uid) {
+      await wait(1000);
+      await logout();
+      return;
+    }
+    try {
+      const currentUser = auth.currentUser;
+      const lastSignInMs = currentUser?.metadata?.lastSignInTime
+        ? Date.parse(currentUser.metadata.lastSignInTime)
+        : 0;
+      if (currentUser && lastSignInMs && Date.now() - lastSignInMs > 4.5 * 60 * 1000) {
+        toast('For security, please sign out and sign back in before deleting your account.', 'x');
+        return;
+      }
+      teardownUserListeners();
+      const rawPh = String(getS().me.phone || currentUser?.phoneNumber || '').replace(/\D/g, '');
+      const clean10 = rawPh.length >= 10 ? rawPh.slice(-10) : '';
+      const [notesSnap, quizSnap, webSnap] = await Promise.all([
+        getDocs(query(collection(db, 'cloud_notes'), where('userId', '==', uid))).catch(() => null),
+        getDocs(query(collection(db, 'quiz_results'), where('userId', '==', uid))).catch(() => null),
+        getDocs(query(collection(db, 'saved_websites'), where('userId', '==', uid))).catch(() => null),
+      ]);
+      for (const snap of [notesSnap, quizSnap, webSnap]) {
+        if (!snap || snap.empty) continue;
+        const batch = writeBatch(db);
+        snap.docs.forEach(d => batch.delete(d.ref));
+        await batch.commit().catch(() => { });
+      }
+      await Promise.all([
+        deleteCollectionDocs(collection(db, 'users', uid, 'evaluations')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'mindmaps')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'test_series')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'rag_notes')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'rag_knowledge')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'keyword_attendance')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'daily_stats')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'credit_usage')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'flashcards')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'flashcard_progress')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'xray_history')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'course_progress')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'calendar_sessions')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'study_plan')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'transactions')),
+        deleteCollectionDocs(collection(db, 'users', uid, 'export_requests')),
+      ]);
+      if (clean10.length === 10) {
+        await deleteDoc(doc(db, 'phone_registry', clean10)).catch(() => { });
+      }
+      await deleteDoc(doc(db, 'users', uid)).catch(() => { });
+      if (currentUser) {
+        await deleteUser(currentUser);
+      }
+      toast('Account deleted permanently', 'check');
+      await logout();
+    } catch (err) {
+      toast(toFriendlyError(err, 'Unable to delete account right now.'), 'x');
+    }
   },
   meTog: k => {
     if (k === undefined || !isTogKey(k)) return;
@@ -242,6 +585,20 @@ export const handlers: HandlerMap = {
       if (on) crossFns.sfx?.('page');
     }
     if (k === 'bigText') setS({ arSize: on ? 2 : 1 });
+    const uid = getCurrentUid();
+    if (k === 'push' || k === 'plan7' || k === 'nudges') {
+      const m = getS().me;
+      scheduleStudyReminders({
+        morning: Boolean(m.push && m.plan7),
+        evening: Boolean(m.push && m.nudges),
+      }).catch(() => { });
+      if (k === 'push' && on && isLiveSession() && !isDemoHarnessMode() && uid) {
+        registerPushNotifications(uid, 0).catch(() => { });
+      }
+    }
+    if (isLiveSession() && !isDemoHarnessMode() && uid) {
+      persistSettingsPrefs(uid, getS().me).catch(() => { });
+    }
     toast(TOG_NAMES[k] + (on ? ' on' : ' off'), on ? 'check' : 'x');
   },
   ssRerun: () => {
@@ -263,6 +620,7 @@ export const handlers: HandlerMap = {
     stStop();
     closeAllPagesInstant();
     setTab('home');
+    push('lesson');
     toast('Today’s step: Lecture 4 · Fundamental Rights', 'play');
   },
   /** L8545: .go removed and re-added (restarts every animation), then the sound restarts. */
@@ -279,6 +637,7 @@ export const handlers: HandlerMap = {
 
   /** L10776 */
   planFree: () => {
+    if (isLiveSession() && !isDemoHarnessMode()) return;
     setMe({ plan: 'free' });
     planMagic('free');
   },

@@ -1,7 +1,7 @@
-// Route list of the prototype: 5 stages, 6 tabs, the 42 VIEWS keys, every kind of bottom sheet and the
-// two full-screen overlays. Keys are the prototype's own (reference/runtime.json registries); the 18
-// sheet kinds that the HTML opens with inline markup instead of a SHEETS entry get the names below.
-// FROZEN after Phase 1: screen implementers replace placeholder files, never this list.
+// Route list of the prototype: 5 stages, 6 tabs, the 43 VIEWS keys, every kind of bottom sheet and the
+// two full-screen overlays. Keys are the prototype's own (reference/runtime.json registries); the 22
+// ad-hoc sheet kinds that open with inline/app markup instead of a SHEETS entry get the names below.
+// Updated under M1 parity waiver for vaultChat, shareIntent, pdfRange, vaultInspector, flashcardExpand.
 import type { ComponentType } from 'react';
 
 /** go(name), PrepAssist.html L5616-L5627 */
@@ -18,7 +18,7 @@ export const VIEW_IDS = [
   'engine', 'tests', 'history', 'answerbank', 'answer', 'pastevals', 'qbank', 'plan', 'article', 'quiz',
   'mains', 'mainsResult', 'account', 'wallet', 'payments', 'upgrade', 'settings', 'status', 'legal', 'pqb',
   'testquiz', 'syllabus', 'saved', 'upload', 'folder', 'mindmaps', 'notesys', 'note2', 'noteshub',
-  'xrayhome', 'onestep', 'ntNote',
+  'xrayhome', 'onestep', 'ntNote', 'vaultChat',
 ] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
@@ -81,6 +81,8 @@ export interface ViewArgs {
   onestep: undefined;
   /** NT note id (L10508) */
   ntNote: string;
+  /** Cloud note id for per-document Vault RAG chat */
+  vaultChat: string;
 }
 
 /** Arguments of push(): none, optional or required, per view. */
@@ -120,6 +122,10 @@ export const ADHOC_SHEET_KEYS = [
   'noteNew', // nnOpen L10562, nnSheet L10539-L10561
   'noteUpdates', // A.ntUps L10594, upsSheet L10529-L10534
   'trackerInbox', // A.ntInbox L10611-L10612
+  'shareIntent', // M1 parity: OS share destination chooser
+  'pdfRange', // M4 parity: X-Ray PDF page-range picker
+  'vaultInspector', // M3 parity: Cloud Vault item inspector
+  'flashcardExpand', // M2 parity: Fullscreen flashcard detail
 ] as const;
 export type AdhocSheetKey = (typeof ADHOC_SHEET_KEYS)[number];
 
@@ -256,6 +262,7 @@ export const VIEW_META: Readonly<Record<ViewId, ViewMeta>> = {
   xrayhome: me,
   onestep: focusOn('#0E0A22'), // .page.focus:has(.s4) L9198
   ntNote: me,
+  vaultChat: { focus: true, noAsk: true, bg: PAPER, phBg: null },
 };
 
 export const isStage = (x: string): x is Stage => (STAGES as readonly string[]).includes(x);

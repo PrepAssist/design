@@ -17,9 +17,9 @@
 //   .d-days  absolute right 20 top calc(var(--sat)+64), right aligned; b Inter Tight 800 46/46 ls -1.38;
 //            span Inter 700 12.5/18.125 margin-top 2; small Inter 500 10.5/15.225 opacity .8 margin-top 1
 //   .d-skyline display:none (L1746): not drawn.
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Defs, G, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
 import { act } from '../../../actions';
 import { Backdrop, Icon } from '../../../components';
@@ -27,7 +27,15 @@ import { useAppSize } from '../../../shell/AppSize';
 import { useStore } from '../../../store';
 import { font, Txt, useInsets, usePlan } from '../../../theme';
 import type { Plan } from '../../../theme';
-import { DAYPLAN } from '../../../data';
+import { getLiveWeeklyStudyData } from '../../../services/bootstrap';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import {
+  computeLiveStreak,
+  fetchCalendarSessionsFromFirestore,
+  getLiveCalendarSessions,
+  subscribeLiveCalendarSessions,
+  type StudySessionItem,
+} from '../../../services/studyHelpers';
 import { ARC_LEN, dateLine, greetKey, initials, skyArc, skyPhase, tr } from '../homeLogic';
 import type { SkyPhase } from '../homeLogic';
 
@@ -53,15 +61,14 @@ const arcSize = (appW: number): { w: number; h: number } => {
 
 const ease = Easing.bezier(0.42, 0, 0.58, 1); // ease-in-out
 
-/** html[data-plan] .d-sky::after (L10649-L10651): a diagonal sheen swept across the hero, plSheen 6 s / 7 s. */
+/** html[data-plan] .d-sky::after (L10649-L10651): single diagonal sheen sweep on plan change/mount. */
 export function PlanSheen({ plan, width }: { plan: Plan; width: number }): React.JSX.Element | null {
   const p = useSharedValue(0);
-  const dur = plan === 'ultimate' ? 6000 : 7000;
+  const dur = plan === 'ultimate' ? 2400 : 2800;
   useEffect(() => {
     if (plan === 'free') return;
     p.value = 0;
-    // @keyframes plSheen{0%{background-position:120% 0}60%,100%{background-position:-120% 0}}, ease-in-out per segment
-    p.value = withRepeat(withSequence(withTiming(1, { duration: dur * 0.6, easing: ease }), withTiming(1, { duration: dur * 0.4 })), -1);
+    p.value = withTiming(1, { duration: dur, easing: ease });
   }, [plan, dur, p]);
   // background-size 250 %: the image is 2.5 W wide; position x% puts it at (W - 2.5 W) * x
   const anim = useAnimatedStyle(() => ({ transform: [{ translateX: -1.5 * width * (1.2 - 2.4 * p.value) }] }));
@@ -80,14 +87,8 @@ export function PlanSheen({ plan, width }: { plan: Plan; width: number }): React
 }
 
 function Sun({ night, x, y, w, h }: { night: boolean; x: number; y: number; w: number; h: number }): React.JSX.Element {
-  // #homeScroll .d-arc .sun{animation:sunP 3s ease-in-out infinite} @keyframes sunP{50%{opacity:.85}}
-  const o = useSharedValue(1);
-  useEffect(() => {
-    o.value = withRepeat(withSequence(withTiming(0.85, { duration: 1500, easing: ease }), withTiming(1, { duration: 1500, easing: ease })), -1);
-  }, [o]);
-  const anim = useAnimatedStyle(() => ({ opacity: o.value }));
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, anim]} pointerEvents="none">
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
       <Svg width={w} height={h} viewBox="0 0 350 76" style={styles.overflow}>
         <G transform={`translate(${x} ${y})`}>
           {night ? (
@@ -103,15 +104,23 @@ function Sun({ night, x, y, w, h }: { night: boolean; x: number; y: number; w: n
           )}
         </G>
       </Svg>
-    </Animated.View>
+    </View>
   );
 }
 
 const ARC_LABEL = font('sans', 700).fontFamily;
 const ARC_TM = font('sans', 600).fontFamily;
 
-function DayArc({ hr, appW }: { hr: number; appW: number }): React.JSX.Element {
-  const a = skyArc(hr);
+function DayArc({
+  hr,
+  appW,
+  liveSessions,
+}: {
+  hr: number;
+  appW: number;
+  liveSessions?: readonly StudySessionItem[];
+}): React.JSX.Element {
+  const a = skyArc(hr, liveSessions);
   const { w, h } = arcSize(appW);
   return (
     <View style={styles.arcw}>
@@ -119,10 +128,10 @@ function DayArc({ hr, appW }: { hr: number; appW: number }): React.JSX.Element {
       <View style={styles.arch}>
         <Txt style={styles.archT}>Today’s plan</Txt>
         <Txt style={[styles.archT, styles.archB]}>
-          {a.nDone}/{DAYPLAN.length}
+          {a.nDone}/{a.total}
         </Txt>
       </View>
-      <View style={[styles.arc, { width: w, height: h }]} accessibilityLabel={`Day plan: ${a.nDone} of ${DAYPLAN.length} done`}>
+      <View style={[styles.arc, { width: w, height: h }]} accessibilityLabel={`Day plan: ${a.nDone} of ${a.total} done`}>
         <Svg width={w} height={h} viewBox="0 0 350 76" style={styles.overflow}>
           <Defs>
             <LinearGradient id="arcG" x1="0" y1="0" x2="1" y2="0">
@@ -182,6 +191,45 @@ export function HomeSky({ now }: { now: Date }): React.JSX.Element {
   const phase = skyPhase(hr);
   const hi = lang === 'hi';
   const bg = plan === 'free' ? SKY_BG[phase] : PLAN_HERO_BG[plan];
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const uid = getCurrentUid();
+  const weeklyRows = live ? getLiveWeeklyStudyData() : [];
+  const streakCount = live ? computeLiveStreak(weeklyRows, now) : 6;
+  const [calendarSessions, setCalendarSessions] = useState<StudySessionItem[]>(() =>
+    live ? getLiveCalendarSessions() : [],
+  );
+
+  useEffect(() => {
+    if (!live || !uid) return;
+    let alive = true;
+    const unsub = subscribeLiveCalendarSessions(() => {
+      if (alive) setCalendarSessions(getLiveCalendarSessions());
+    });
+    fetchCalendarSessionsFromFirestore(uid)
+      .then(items => {
+        if (alive) setCalendarSessions(items);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [live, uid]);
+
+  const todayDateStr =
+    now.getFullYear() +
+    '-' +
+    String(now.getMonth() + 1).padStart(2, '0') +
+    '-' +
+    String(now.getDate()).padStart(2, '0');
+  const todayMon0 = (now.getDay() + 6) % 7;
+  const todaySessions = live
+    ? calendarSessions.filter(s => (s.dateStr ? s.dateStr === todayDateStr : s.dayIndex === todayMon0))
+    : [];
+
+  const daysToPrelims = live
+    ? Math.max(0, Math.ceil((new Date('2027-05-24T00:00:00+05:30').getTime() - now.getTime()) / 86_400_000))
+    : 126;
   return (
     <View style={[styles.sky, { backgroundImage: bg }]} testID="home.sky">
       <View style={[styles.top, { height: 46 + sat, paddingTop: sat + 10 }]}>
@@ -201,19 +249,19 @@ export function HomeSky({ now }: { now: Date }): React.JSX.Element {
       </View>
       <Txt style={[styles.hiT, hi && styles.hiDeva]}>
         {tr(lang, greetKey(h))},{'\n'}
-        <Txt style={[styles.em, hi && styles.emDeva, plan === 'ultimate' && styles.emGold]}>{hi ? tr(lang, 'name') : user.first}</Txt>
+        <Txt style={[styles.em, hi && styles.emDeva, plan === 'ultimate' && styles.emGold]}>{hi && (!user.first || user.first === 'Divya') ? tr(lang, 'name') : user.first}</Txt>
       </Txt>
       <View style={styles.streak}>
         <Icon name="flame" size={13} color="#FFD27A" />
-        <Txt style={styles.streakT}>6-day streak · Day 239</Txt>
+        <Txt style={styles.streakT}>{live ? `${streakCount}-day streak` : `${streakCount}-day streak · Day 239`}</Txt>
       </View>
       <View style={[styles.days, { top: sat + 64 }]}>
-        <Txt style={styles.daysB}>126</Txt>
+        <Txt style={styles.daysB}>{String(daysToPrelims)}</Txt>
         <Txt style={styles.daysS}>{tr(lang, 'days')}</Txt>
         <Txt style={styles.daysSm}>UPSC CSE 2027 · 24 May</Txt>
       </View>
       <PlanSheen plan={plan} width={w} />
-      <DayArc hr={hr} appW={w} />
+      <DayArc hr={hr} appW={w} liveSessions={live ? todaySessions : undefined} />
     </View>
   );
 }

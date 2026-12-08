@@ -1,5 +1,5 @@
-// Route key -> the file that renders it. FROZEN: implementers replace the placeholder FILES; they never
-// edit this map. Paths and owners are listed in mobile/OWNERSHIP.json.
+// Route key -> the file that renders it. Updated under M1 parity waiver to register vaultChat,
+// shareIntent, pdfRange, vaultInspector, and flashcardExpand. Paths and owners are listed in mobile/OWNERSHIP.json.
 import AccountScreen from '../screens/account/AccountScreen';
 import LegalScreen from '../screens/account/LegalScreen';
 import OnestepScreen from '../screens/account/OnestepScreen';
@@ -23,6 +23,7 @@ import QuerydbScreen from '../screens/library/QuerydbScreen';
 import SyllabusScreen from '../screens/library/SyllabusScreen';
 import TrackerScreen from '../screens/library/TrackerScreen';
 import UploadScreen from '../screens/library/UploadScreen';
+import VaultChatScreen from '../screens/library/VaultChatScreen';
 import XrayhomeScreen from '../screens/library/XrayhomeScreen';
 import XrayScreen from '../screens/library/XrayScreen';
 import AnswerbankScreen from '../screens/practice/AnswerbankScreen';
@@ -71,6 +72,8 @@ import ForgotSheet from '../sheets/arrival/ForgotSheet';
 import CloudDeleteSheet from '../sheets/library/CloudDeleteSheet';
 import NoteNewSheet from '../sheets/library/NoteNewSheet';
 import NoteUpdatesSheet from '../sheets/library/NoteUpdatesSheet';
+import PdfRangeSheet from '../sheets/library/PdfRangeSheet';
+import ShareIntentSheet from '../sheets/library/ShareIntentSheet';
 import SyllabusFilterSheet from '../sheets/library/SyllabusFilterSheet';
 import SyllabusTopicSheet from '../sheets/library/SyllabusTopicSheet';
 import TrackerInboxSheet from '../sheets/library/TrackerInboxSheet';
@@ -78,6 +81,7 @@ import TrackerNewFolderSheet from '../sheets/library/TrackerNewFolderSheet';
 import TrackerOptionalSheet from '../sheets/library/TrackerOptionalSheet';
 import TrackerSplitPdfSheet from '../sheets/library/TrackerSplitPdfSheet';
 import UploadSheet from '../sheets/library/UploadSheet';
+import VaultInspectorSheet from '../sheets/library/VaultInspectorSheet';
 import XrayInsightSheet from '../sheets/library/XrayInsightSheet';
 import XrayTermSheet from '../sheets/library/XrayTermSheet';
 import PqbAttemptsSheet from '../sheets/practice/PqbAttemptsSheet';
@@ -88,6 +92,7 @@ import SearchSheet from '../sheets/study/SearchSheet';
 import AllToolsSheet from '../sheets/tabs/AllToolsSheet';
 import CoverageSheet from '../sheets/tabs/CoverageSheet';
 import CurrentFilterSheet from '../sheets/tabs/CurrentFilterSheet';
+import FlashcardExpandSheet from '../sheets/tabs/FlashcardExpandSheet';
 import RevisionsSheet from '../sheets/tabs/RevisionsSheet';
 import type { OverlayComponent, OverlayKey, SheetComponent, SheetKey, Stage, StageComponent, TabComponent, TabId, ViewDef, ViewId } from './routes';
 
@@ -152,6 +157,7 @@ export const VIEWS: Readonly<Record<ViewId, ViewDef>> = {
   xrayhome: XrayhomeScreen,
   onestep: OnestepScreen,
   ntNote: NtNoteScreen,
+  vaultChat: VaultChatScreen,
 };
 
 /** SHEETS (L6917-L6936, L7577-L7588) and the sheets the HTML builds inline. */
@@ -191,6 +197,10 @@ export const SHEETS: Readonly<Record<SheetKey, SheetComponent>> = {
   noteNew: NoteNewSheet,
   noteUpdates: NoteUpdatesSheet,
   trackerInbox: TrackerInboxSheet,
+  shareIntent: ShareIntentSheet,
+  pdfRange: PdfRangeSheet,
+  vaultInspector: VaultInspectorSheet,
+  flashcardExpand: FlashcardExpandSheet,
 };
 
 export const OVERLAYS: Readonly<Record<OverlayKey, OverlayComponent>> = {

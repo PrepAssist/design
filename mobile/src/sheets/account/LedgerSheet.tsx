@@ -9,46 +9,59 @@ import { Icon, SheetFrame } from '../../components';
 import { useStore } from '../../store';
 import { font, palettes, Txt } from '../../theme';
 
+function formatCreditNum(n: number): string {
+  const safe = Number.isFinite(n) ? n : 0;
+  const rounded = Math.round(safe * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
 function LedgerSheet(): React.JSX.Element {
   const L = useStore(st => st.me.ledger);
   const credits = useStore(st => st.me.credits);
-  const inn = L.filter(x => x.v > 0).reduce((a, b) => a + b.v, 0);
-  const out = -L.filter(x => x.v < 0).reduce((a, b) => a + b.v, 0);
+  const inn = L.filter(x => x.v > 0).reduce((a, b) => a + (Number(b.v) || 0), 0);
+  const out = L.filter(x => x.v < 0).reduce((a, b) => a + Math.abs(Number(b.v) || 0), 0);
   return (
     <SheetFrame title="Credit ledger" testID="sheet.ledger">
       <View style={s.bal}>
         <View style={s.cell}>
           <Txt style={s.k}>Balance</Txt>
-          <Txt style={s.v}>{String(credits)}</Txt>
+          <Txt style={s.v}>{formatCreditNum(credits)}</Txt>
         </View>
         <View style={[s.cell, s.next]}>
           <Txt style={s.k}>Added</Txt>
-          <Txt style={[s.v, s.up]}>{'+' + inn}</Txt>
+          <Txt style={[s.v, s.up]}>{'+' + formatCreditNum(inn)}</Txt>
         </View>
         <View style={[s.cell, s.next]}>
           <Txt style={s.k}>Used</Txt>
-          <Txt style={[s.v, s.dn]}>{'−' + out}</Txt>
+          <Txt style={[s.v, s.dn]}>{'−' + formatCreditNum(out)}</Txt>
         </View>
       </View>
       <View>
-        {L.map((x, i) => (
-          <View key={i} style={s.r}>
-            <View style={[s.i, x.v > 0 && s.iP]}>
-              <Icon
-                name={x.v > 0 ? 'plus' : 'spark'}
-                size={16}
-                color={x.v > 0 ? '#2F8A4A' : '#6C5DD3'}
-              />
-            </View>
-            <View style={s.body}>
-              <Txt style={s.b}>{x.t}</Txt>
-              <Txt style={s.small}>{x.d}</Txt>
-            </View>
-            <Txt style={[s.em, x.v > 0 && s.emP]}>
-              {(x.v > 0 ? '+' : '−') + Math.abs(x.v)}
-            </Txt>
+        {L.length === 0 ? (
+          <View style={s.empty}>
+            <Txt style={s.emptyB}>No credit activity yet</Txt>
+            <Txt style={s.emptyS}>Your credit top-ups and AI usage will appear here.</Txt>
           </View>
-        ))}
+        ) : (
+          L.map((x, i) => (
+            <View key={i} style={s.r}>
+              <View style={[s.i, x.v > 0 && s.iP]}>
+                <Icon
+                  name={x.v > 0 ? 'plus' : 'spark'}
+                  size={16}
+                  color={x.v > 0 ? '#2F8A4A' : '#6C5DD3'}
+                />
+              </View>
+              <View style={s.body}>
+                <Txt style={s.b}>{x.t}</Txt>
+                <Txt style={s.small}>{x.d}</Txt>
+              </View>
+              <Txt style={[s.em, x.v > 0 && s.emP]}>
+                {(x.v > 0 ? '+' : '−') + formatCreditNum(Math.abs(Number(x.v) || 0))}
+              </Txt>
+            </View>
+          ))
+        )}
       </View>
       <Pressable
         style={s.pay}
@@ -121,6 +134,9 @@ const s = StyleSheet.create({
     color: '#C0392B',
   },
   emP: { color: '#2F8A4A' },
+  empty: { paddingVertical: 20, alignItems: 'center' },
+  emptyB: { ...font('sans', 600), fontSize: 13.5, lineHeight: 19.575, color: '#14161C' },
+  emptyS: { fontSize: 12.5, lineHeight: 18.125, color: '#7A8494', marginTop: 4, textAlign: 'center' },
   pay: {
     flexDirection: 'row',
     alignItems: 'center',

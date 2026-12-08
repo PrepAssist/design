@@ -156,14 +156,9 @@ const styles = StyleSheet.create({
     left: 17,
     pointerEvents: 'none',
   },
-  labelIcon: {
-    position: 'absolute',
-    left: 17,
-    width: 20,
-    height: 20,
-    pointerEvents: 'none',
+  inputEye: {
+    paddingRight: 48,
   },
-  fill: StyleSheet.absoluteFill,
   pre: {
     position: 'absolute',
     left: 17,
@@ -216,9 +211,7 @@ export function Field({
   const theme = useTheme();
   const focusC = focusColor ?? theme.brand;
   const [focused, setFocused] = useState(false);
-  // The DOM state A.eye keeps: input.type, and what it wrote into the label <span>.
   const [shown, setShown] = useState(false);
-  const [labelIcon, setLabelIcon] = useState<'eye' | 'eyeoff' | null>(null);
 
   const hasPrefix = prefix !== undefined;
   const showErr = error && !(focusOverError && focused);
@@ -252,7 +245,6 @@ export function Field({
     fontFamily: up.value <= 0 ? FACE_400 : up.value <= 0.5 ? FACE_500 : FACE_600,
     color: interpolateColor(hot.value, [0, 1], [LABEL, focusC], 'RGB', { gamma: 1 }),
   }));
-  const hotOpacity = useAnimatedStyle(() => ({ opacity: hot.value }));
 
   const flatInput = StyleSheet.flatten(inputStyle) as TextStyle | undefined;
   const radiusStyle = { borderRadius: radius };
@@ -279,7 +271,7 @@ export function Field({
           setFocused(false);
           onBlur?.(e);
         }}
-        style={[styles.input, radiusStyle, inputStyle, hasPrefix && styles.inputPh]}
+        style={[styles.input, radiusStyle, inputStyle, hasPrefix && styles.inputPh, secureTextEntry && styles.inputEye]}
         testID={testID}
       />
       <Animated.View style={[styles.edge, radiusStyle, { borderColor: focusC }, focusEdge]} />
@@ -288,13 +280,6 @@ export function Field({
         <View style={styles.pre}>
           <Txt style={styles.preText}>{prefix}</Txt>
         </View>
-      ) : labelIcon ? (
-        <Animated.View style={[styles.labelIcon, labelMove]}>
-          <Icon name={labelIcon} color={LABEL} />
-          <Animated.View style={[styles.fill, hotOpacity]}>
-            <Icon name={labelIcon} color={focusC} />
-          </Animated.View>
-        </Animated.View>
       ) : (
         <Animated.View style={[styles.label, labelMove]}>
           <AnimatedTxt style={labelText}>{label}</AnimatedTxt>
@@ -303,15 +288,11 @@ export function Field({
       {secureTextEntry ? (
         <Pressable
           style={styles.eye}
-          onPress={() => {
-            const show = !shown;
-            setShown(show);
-            setLabelIcon(show ? 'eyeoff' : 'eye');
-          }}
+          onPress={() => setShown(s => !s)}
           accessibilityRole="button"
-          accessibilityLabel="Show password"
+          accessibilityLabel={shown ? 'Hide password' : 'Show password'}
           testID={testID ? `${testID}.eye` : undefined}>
-          <Icon name="eye" color={palettes.free.muted} />
+          <Icon name={shown ? 'eyeoff' : 'eye'} color={palettes.free.muted} />
         </Pressable>
       ) : null}
     </View>

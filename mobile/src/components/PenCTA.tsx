@@ -35,12 +35,12 @@
 // The view that carries the shadow is larger than the button by the reach of the shadow (3 sigma, plus
 // the 12 px offset; the same above and below so that the scale of :active keeps its centre), because
 // an Android RenderEffect may be confined to the bounds of its view. It takes no touches.
-import React, { useState } from 'react';
+import React from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
-import { useTransition } from '../shell/anim';
+import { easeVar } from '../shell/anim';
 import { font } from '../theme/fonts';
 import { Txt } from '../theme/Txt';
 import { usePlan } from '../theme/useTheme';
@@ -198,8 +198,7 @@ export function PenCTA({
   const barrel: Barrel = tone === 'plan' ? plan : tone;
   const gold = tone === 'plan' && plan === 'ultimate';
 
-  const [pressed, setPressed] = useState(false);
-  const p = useTransition(pressed ? 1 : 0, PRESS_MS);
+  const p = useSharedValue(0);
   const press = useAnimatedStyle(() => ({
     transform: [{ translateX: 6 * p.value }, { scale: 1 - 0.01 * p.value }],
   }));
@@ -208,8 +207,12 @@ export function PenCTA({
     <Pressable
       style={[styles.pcta, style]}
       onPress={onPress}
-      onPressIn={() => setPressed(true)}
-      onPressOut={() => setPressed(false)}
+      onPressIn={() => {
+        p.value = withTiming(1, { duration: PRESS_MS, easing: easeVar });
+      }}
+      onPressOut={() => {
+        p.value = withTiming(0, { duration: PRESS_MS, easing: easeVar });
+      }}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       testID={testID}>

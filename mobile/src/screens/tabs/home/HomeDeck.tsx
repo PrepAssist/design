@@ -30,6 +30,9 @@ import Animated, { Easing, interpolateColor, useAnimatedStyle, useSharedValue, w
 import { act } from '../../../actions';
 import { Backdrop, Icon, RichText } from '../../../components';
 import { FLASH, SUBJ } from '../../../data';
+import { openSheet } from '../../../navigation/nav';
+import { getLiveFlashDeck, subscribeLiveHydration } from '../../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
 import { useStore } from '../../../store';
 import { easeCss, useTransition } from '../../../shell/anim';
 import { font, palettes, Txt } from '../../../theme';
@@ -57,10 +60,8 @@ function LangBtn({ on, label, hi, onPress }: { on: boolean; label: string; hi?: 
 /** fcFaces(fc) L6147-L6157 */
 function Faces({ idx, flip }: { idx: number; flip: boolean }): React.JSX.Element {
   const L = useStore(s => s.fcLang);
-  const fc = FLASH[idx];
-  const [q, a] = L === 'hi' ? fc.hi : fc.en;
-  const sc = SUBJ[fc.s].hex;
-  const hi = L === 'hi';
+  const liveMode = isLiveSession() && !isDemoHarnessMode();
+  const deck = liveMode ? getLiveFlashDeck() : FLASH;
   const reveal = useTransition(flip ? 1 : 0, 450, easeCss);
   const cover = useTransition(flip ? 1 : 0, 300, easeCss);
   const aStyle = useAnimatedStyle(() => ({
@@ -69,6 +70,38 @@ function Faces({ idx, flip }: { idx: number; flip: boolean }): React.JSX.Element
   }));
   const blurOver = useAnimatedStyle(() => ({ opacity: 1 - reveal.value }));
   const coverStyle = useAnimatedStyle(() => ({ opacity: 1 - cover.value, transform: [{ translateY: 8 * cover.value }] }));
+  if (!deck.length) {
+    return (
+      <View style={styles.fx} testID="home.flashcard.empty">
+        <View style={[styles.fxBar, { backgroundColor: SUBJ.polity.hex }]} />
+        <View style={styles.fxTop}>
+          <View style={[styles.fxSub, { backgroundColor: mix(SUBJ.polity.hex, 0.1, '#FFFFFF') }]}>
+            <View style={[styles.fxSubI, { backgroundColor: SUBJ.polity.hex }]} />
+            <Txt style={[styles.fxSubT, { color: SUBJ.polity.hex }]}>Flashcards</Txt>
+          </View>
+          <Txt style={styles.fxN}>
+            00<Txt style={styles.fxNSmall}> / 00</Txt>
+          </Txt>
+        </View>
+        <Txt style={styles.fxQk}>No cards yet</Txt>
+        <Txt style={styles.fxQ}>
+          {L === 'hi'
+            ? 'इस भाषा में अभी कोई फ़्लैशकार्ड उपलब्ध नहीं है।'
+            : 'No flashcards available in this language yet.'}
+        </Txt>
+        <View style={styles.fxAns}>
+          <Txt style={styles.fxA}>
+            Save concepts from Reels, Current Affairs, or X-Ray Reader to build your active-recall deck.
+          </Txt>
+        </View>
+      </View>
+    );
+  }
+  const safeIdx = idx % deck.length;
+  const fc = deck[safeIdx];
+  const [q, a] = L === 'hi' ? fc.hi : fc.en;
+  const sc = SUBJ[fc.s]?.hex || SUBJ.polity.hex;
+  const hi = L === 'hi';
   return (
     <View
       style={[
@@ -80,17 +113,28 @@ function Faces({ idx, flip }: { idx: number; flip: boolean }): React.JSX.Element
       <View style={styles.fxTop}>
         <View style={[styles.fxSub, { backgroundColor: mix(sc, 0.1, '#FFFFFF') }]}>
           <View style={[styles.fxSubI, { backgroundColor: sc }]} />
-          <Txt style={[styles.fxSubT, { color: sc }]}>{SUBJ[fc.s].n}</Txt>
+          <Txt style={[styles.fxSubT, { color: sc }]}>{(SUBJ[fc.s] || SUBJ.polity).n}</Txt>
         </View>
         <Txt style={styles.fxN}>
-          {String(idx + 1).padStart(2, '0')}
-          <Txt style={styles.fxNSmall}> / {String(FLASH.length).padStart(2, '0')}</Txt>
+          {String(safeIdx + 1).padStart(2, '0')}
+          <Txt style={styles.fxNSmall}> / {String(deck.length).padStart(2, '0')}</Txt>
         </Txt>
       </View>
       <Txt style={styles.fxQk}>Question</Txt>
       <Txt style={[styles.fxQ, hi && styles.fxQHi]}>{q}</Txt>
       <View style={styles.fxAns}>
-        <Txt style={styles.fxAk}>Answer</Txt>
+        <View style={styles.fxAkRow}>
+          <Txt style={styles.fxAk}>Answer</Txt>
+          {liveMode && flip ? (
+            <Pressable
+              onPress={() => openSheet('flashcardExpand', { arg: String(safeIdx), tall: true })}
+              hitSlop={8}
+              testID="home.flashcard.expand"
+            >
+              <Txt style={styles.expandT}>Full study note ↗</Txt>
+            </Pressable>
+          ) : null}
+        </View>
         <View>
           <Animated.View style={aStyle}>
             <RichText
@@ -121,6 +165,12 @@ export function HomeDeck({ title, onLayoutY }: { title: string; onLayoutY: (y: n
   const fcLang = useStore(s => s.fcLang);
   const fc = useStore(s => s.fc);
   const flip = useStore(s => s.fcFlip);
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+  const liveMode = isLiveSession() && !isDemoHarnessMode();
+  const deckLen = (liveMode ? getLiveFlashDeck() : FLASH).length;
+  const deckLenRef = useRef(deckLen);
+  deckLenRef.current = deckLen;
   // setFc: the faces are rebuilt 150 ms after S.fc changes (L6161)
   const [shown, setShown] = useState(fc);
   useEffect(() => {
@@ -141,7 +191,7 @@ export function HomeDeck({ title, onLayoutY }: { title: string; onLayoutY: (y: n
 
   const pan = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponder: () => deckLenRef.current > 0,
       onPanResponderGrant: () => {
         dxRef.current = 0;
       },
@@ -283,7 +333,9 @@ const styles = StyleSheet.create({
   fxQ: { ...font('book', 400), fontSize: 20, lineHeight: 27, color: INK, marginTop: 6, marginBottom: 16 },
   fxQHi: { ...font('deva', 400), fontSize: 18, lineHeight: 27.9 },
   fxAns: { marginTop: 'auto', paddingTop: 2, borderTopWidth: 1, borderStyle: 'dashed', borderColor: '#E1E8F0' },
-  fxAk: { ...font('sans', 800), fontSize: 10.5, lineHeight: 15.225, letterSpacing: 1.47, textTransform: 'uppercase', color: '#1F8A5B', marginTop: 12 },
+  fxAkRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 12 },
+  fxAk: { ...font('sans', 800), fontSize: 10.5, lineHeight: 15.225, letterSpacing: 1.47, textTransform: 'uppercase', color: '#1F8A5B' },
+  expandT: { ...font('sans', 700), fontSize: 11.5, lineHeight: 16.675, color: '#1B8AD3' },
   fxA: { fontSize: 14.5, lineHeight: 22.475, color: '#3A404B', marginTop: 6, minHeight: 66 },
   cover: { position: 'absolute', top: 8, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
   coverPill: {

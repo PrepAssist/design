@@ -1,0 +1,616 @@
+import React from 'react';
+import { Platform } from 'react-native';
+import ReactTestRenderer, { act as testAct } from 'react-test-renderer';
+
+const mockSignInWithEmailAndPassword = jest.fn();
+const mockSignInWithCredential = jest.fn();
+const mockSignInWithCustomToken = jest.fn();
+const mockSignOut = jest.fn().mockResolvedValue(undefined);
+const mockUpdateProfile = jest.fn();
+const mockLinkWithCredential = jest.fn();
+
+jest.mock('../../services/firebase', () => ({
+  auth: { currentUser: null },
+  db: {},
+}));
+
+jest.mock('firebase/auth', () => ({
+  EmailAuthProvider: { credential: (em: string, pw: string) => ({ providerId: 'password', em, pw }) },
+  GoogleAuthProvider: { credential: (tok: string) => ({ providerId: 'google.com', idToken: tok }) },
+  linkWithCredential: (...args: unknown[]) => mockLinkWithCredential(...args),
+  OAuthProvider: jest.fn().mockImplementation(() => ({
+    credential: (opts: unknown) => ({ providerId: 'apple.com', ...(opts as object) }),
+  })),
+  PhoneAuthProvider: { credential: (verId: string, code: string) => ({ verId, code }) },
+  sendPasswordResetEmail: jest.fn(),
+  signInWithCredential: (...args: unknown[]) => mockSignInWithCredential(...args),
+  signInWithCustomToken: (...args: unknown[]) => mockSignInWithCustomToken(...args),
+  signInWithEmailAndPassword: (...args: unknown[]) => mockSignInWithEmailAndPassword(...args),
+  signOut: (...args: unknown[]) => mockSignOut(...args),
+  updateProfile: (...args: unknown[]) => mockUpdateProfile(...args),
+  verifyBeforeUpdateEmail: jest.fn(),
+}));
+
+const mockGetDoc = jest.fn();
+const mockSetDoc = jest.fn();
+jest.mock('firebase/firestore', () => ({
+  collection: jest.fn(),
+  doc: (_db: unknown, col: string, id: string) => ({ col, id }),
+  getDoc: (...args: unknown[]) => mockGetDoc(...args),
+  getDocs: jest.fn().mockResolvedValue({ empty: true }),
+  limit: jest.fn(),
+  query: jest.fn(),
+  setDoc: (...args: unknown[]) => mockSetDoc(...args),
+  updateDoc: jest.fn(),
+  where: jest.fn(),
+}));
+
+const mockCheckAuthAvailabilityAPI = jest.fn();
+const mockLoginWithTrustedDeviceAPI = jest.fn();
+const mockIssueTrustedDeviceAPI = jest.fn();
+const mockRecordAuthLogAPI = jest.fn();
+const mockSendEmailOtpAPI = jest.fn();
+const mockVerifyEmailOtpAPI = jest.fn();
+const mockCompleteSignupAPI = jest.fn();
+jest.mock('../../services/api', () => ({
+  checkAuthAvailabilityAPI: (...args: unknown[]) => mockCheckAuthAvailabilityAPI(...args),
+  completeSignupAPI: (...args: unknown[]) => mockCompleteSignupAPI(...args),
+  issueTrustedDeviceAPI: (...args: unknown[]) => mockIssueTrustedDeviceAPI(...args),
+  loginWithTrustedDeviceAPI: (...args: unknown[]) => mockLoginWithTrustedDeviceAPI(...args),
+  recordAuthLogAPI: (...args: unknown[]) => mockRecordAuthLogAPI(...args),
+  sendEmailOtpAPI: (...args: unknown[]) => mockSendEmailOtpAPI(...args),
+  sendWelcomeEmailAPI: jest.fn().mockResolvedValue(undefined),
+  verifyEmailOtpAPI: (...args: unknown[]) => mockVerifyEmailOtpAPI(...args),
+}));
+
+const mockStorage = new Map<string, string>();
+jest.mock('../../services/safeStorage', () => ({
+  __esModule: true,
+  default: {
+    getItem: jest.fn(async (k: string) => mockStorage.get(k) ?? null),
+    setItem: jest.fn(async (k: string, v: string) => {
+      mockStorage.set(k, v);
+    }),
+    removeItem: jest.fn(async (k: string) => {
+      mockStorage.delete(k);
+    }),
+  },
+}));
+
+const mockVerifyPhoneNumber = jest.fn();
+jest.mock('@react-native-firebase/auth', () => ({
+  __esModule: true,
+  default: () => ({
+    verifyPhoneNumber: (...args: unknown[]) => mockVerifyPhoneNumber(...args),
+  }),
+}));
+
+const mockGoogleSignIn = jest.fn();
+jest.mock('@react-native-google-signin/google-signin', () => ({
+  GoogleSignin: {
+    hasPlayServices: jest.fn().mockResolvedValue(true),
+    signIn: (...args: unknown[]) => mockGoogleSignIn(...args),
+    getTokens: jest.fn().mockResolvedValue({ idToken: 'g-tok' }),
+  },
+  statusCodes: { SIGN_IN_CANCELLED: '12501', IN_PROGRESS: 'in_progress' },
+}));
+
+const mockApplePerformRequest = jest.fn();
+const mockAppleGetCredentialState = jest.fn();
+jest.mock('@invertase/react-native-apple-authentication', () => ({
+  appleAuth: {
+    isSupported: true,
+    Operation: { LOGIN: 1 },
+    Scope: { EMAIL: 0, FULL_NAME: 1 },
+    State: { AUTHORIZED: 1 },
+    performRequest: (...args: unknown[]) => mockApplePerformRequest(...args),
+    getCredentialStateForUser: (...args: unknown[]) => mockAppleGetCredentialState(...args),
+  },
+}));
+
+jest.mock('../../services/nativeAvailability', () => ({
+  hasNativeModule: () => true,
+}));
+
+jest.mock('../../services/session', () => ({
+  isDemoHarnessMode: () => false,
+  isLiveSession: () => true,
+  setSessionUid: jest.fn(),
+  toFriendlyError: (err: unknown, fallback: string) =>
+    err instanceof Error ? err.message : fallback,
+}));
+
+jest.mock('../../services/singular', () => ({
+  SingularEvents: {
+    sngLogin: 'sng_login',
+    sngCompleteRegistration: 'sng_complete_registration',
+  },
+  trackSingularEvent: jest.fn(),
+}));
+
+import {
+  checkSignupIdentifierAvailability,
+  detectIdentifierType,
+  formatPhoneE164,
+  isValidIndianMobile,
+  normalizePhoneDigits,
+  social,
+  submitAuth,
+  TRUSTED_DEVICE_STORAGE_KEY,
+  verified,
+  verifySignupEmailOtp,
+  verifySignupPhoneOtp,
+} from './flow';
+import AuthStage from './AuthStage';
+import { getS, resetStore, setS } from '../../store';
+import { Txt } from '../../theme/Txt';
+
+describe('dashboard auth parity (smart login, availability pre-check, social phone gate)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockStorage.clear();
+    resetStore();
+    mockIssueTrustedDeviceAPI.mockResolvedValue('td-token-123');
+    mockRecordAuthLogAPI.mockResolvedValue(undefined);
+    mockUpdateProfile.mockResolvedValue(undefined);
+    mockLinkWithCredential.mockResolvedValue({});
+    mockSignOut.mockResolvedValue(undefined);
+    mockSendEmailOtpAPI.mockResolvedValue({ success: true });
+    mockVerifyEmailOtpAPI.mockResolvedValue({ success: true, verificationToken: 'email-tok-1' });
+    mockCompleteSignupAPI.mockResolvedValue({ success: true });
+    (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = null;
+  });
+
+  test('detectIdentifierType, formatPhoneE164, and normalizePhoneDigits match dashboard rules', () => {
+    expect(detectIdentifierType('aspirant@prepassist.in')).toBe('email');
+    expect(detectIdentifierType('9876543210')).toBe('phone');
+    expect(detectIdentifierType('+91 98765 43210')).toBe('phone');
+    expect(formatPhoneE164('9876543210')).toBe('+919876543210');
+    expect(formatPhoneE164('09876543210')).toBe('+919876543210');
+    expect(normalizePhoneDigits('+91 98765 43210')).toBe('9876543210');
+    expect(isValidIndianMobile('9876543210')).toBe(true);
+    expect(isValidIndianMobile('+91 98765 43210')).toBe(true);
+    expect(isValidIndianMobile('1234567890')).toBe(false);
+    expect(isValidIndianMobile('ddddd')).toBe(false);
+    expect(isValidIndianMobile('98765')).toBe(false);
+  });
+
+  test('signup rejects invalid phone numbers (e.g. non-6-9 start or letters) before availability check', async () => {
+    setS(s => ({
+      authF: {
+        ...s.authF,
+        upName: 'Divya Sharma',
+        upPhone: '1234567890',
+        upEmail: 'divya@prepassist.in',
+        upPw: 'Strong@123',
+        upPw2: 'Strong@123',
+      },
+    }));
+    await submitAuth('up');
+    expect(getS().authErr).toContain('upPhone');
+    expect(mockCheckAuthAvailabilityAPI).not.toHaveBeenCalled();
+  });
+
+  test('checkSignupIdentifierAvailability detects existing phone and email in DB/Auth during signup', async () => {
+    mockCheckAuthAvailabilityAPI.mockResolvedValueOnce({
+      available: false,
+      field: 'phone',
+      error: 'An account is already connected with this mobile number. Please sign in instead.',
+    });
+    const phoneOk = await checkSignupIdentifierAvailability('upPhone', '9876543210');
+    expect(phoneOk).toBe(false);
+    expect(mockCheckAuthAvailabilityAPI).toHaveBeenCalledWith({ phone: '9876543210' });
+    expect(getS().authErr).toContain('upPhone');
+
+    mockCheckAuthAvailabilityAPI.mockResolvedValueOnce({
+      available: false,
+      field: 'email',
+      error: 'An account is already connected with this email address. Please sign in instead.',
+    });
+    const emailOk = await checkSignupIdentifierAvailability('upEmail', 'existing@prepassist.in');
+    expect(emailOk).toBe(false);
+    expect(mockCheckAuthAvailabilityAPI).toHaveBeenCalledWith({ email: 'existing@prepassist.in' });
+    expect(getS().authErr).toContain('upEmail');
+  });
+
+  test('smart phone login uses Trusted Device Token when valid', async () => {
+    mockStorage.set(TRUSTED_DEVICE_STORAGE_KEY, 'trusted-dev-1');
+    mockLoginWithTrustedDeviceAPI.mockResolvedValue({
+      success: true,
+      customToken: 'custom-tok-1',
+    });
+    mockSignInWithCustomToken.mockResolvedValue({
+      user: { uid: 'u-phone-1', email: '', phoneNumber: '+919876543210', displayName: 'Aarav', emailVerified: false },
+    });
+    mockGetDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ phoneNumber: '+919876543210' }),
+    });
+
+    setS(s => ({ authF: { ...s.authF, inEmail: '9876543210' } }));
+    await submitAuth('in');
+
+    expect(mockLoginWithTrustedDeviceAPI).toHaveBeenCalledWith({
+      phoneNumber: '9876543210',
+      deviceToken: 'trusted-dev-1',
+    });
+    expect(mockSignInWithCustomToken).toHaveBeenCalledWith(expect.anything(), 'custom-tok-1');
+    expect(getS().stage).toBe('app');
+  });
+
+  test('smart phone login falls back to native SMS OTP and confirms 6-digit code', async () => {
+    mockVerifyPhoneNumber.mockReturnValue({
+      on: (_ev: string, cb: (snap: { state: string; verificationId: string }) => void) => {
+        cb({ state: 'sent', verificationId: 'ver-id-99' });
+      },
+    });
+    mockSignInWithCredential.mockResolvedValue({
+      user: { uid: 'u-phone-2', email: '', phoneNumber: '+919876543210', displayName: '', emailVerified: false },
+    });
+    mockGetDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ phoneNumber: '+919876543210' }),
+    });
+
+    setS(s => ({ authF: { ...s.authF, inEmail: '9876543210' } }));
+    await submitAuth('in');
+
+    expect(getS().loginPhoneStep).toBe('otp');
+    expect(getS().loginVerificationId).toBe('ver-id-99');
+
+    setS(s => ({ authF: { ...s.authF, inOtp: '123456' } }));
+    await submitAuth('in');
+
+    expect(mockSignInWithCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ verId: 'ver-id-99', code: '123456' }),
+    );
+    expect(getS().stage).toBe('app');
+  });
+
+  test('signup runs checkAuthAvailabilityAPI and blocks duplicate phone/email before Firebase Auth create', async () => {
+    mockCheckAuthAvailabilityAPI.mockResolvedValue({
+      available: false,
+      field: 'phone',
+      error: 'An account is already connected with this mobile number. Please sign in instead.',
+    });
+
+    setS(s => ({
+      authF: {
+        ...s.authF,
+        upName: 'Divya Sharma',
+        upPhone: '9876543210',
+        upEmail: 'divya@prepassist.in',
+        upPw: 'Strong@123',
+        upPw2: 'Strong@123',
+      },
+    }));
+    await submitAuth('up');
+
+    expect(mockCheckAuthAvailabilityAPI).toHaveBeenCalledWith({
+      email: 'divya@prepassist.in',
+      phone: '9876543210',
+    });
+    expect(mockSignInWithCredential).not.toHaveBeenCalled();
+    expect(getS().authErr).toContain('upPhone');
+  });
+
+  test('signup blocks duplicate phone via phone_registry when check-availability API is 404/unavailable', async () => {
+    mockCheckAuthAvailabilityAPI.mockResolvedValue({
+      available: true,
+      fallbackNeeded: true,
+    });
+    mockGetDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ uid: 'existing-user-1', phone: '+919876543210' }),
+    });
+
+    setS(s => ({
+      authF: {
+        ...s.authF,
+        upName: 'Divya Sharma',
+        upPhone: '9876543210',
+        upEmail: 'fresh.email@prepassist.in',
+        upPw: 'Strong@123',
+        upPw2: 'Strong@123',
+      },
+    }));
+    await submitAuth('up');
+
+    expect(mockSendEmailOtpAPI).not.toHaveBeenCalled();
+    expect(getS().authErr).toContain('upPhone');
+  });
+
+  test('Google sign-in with missing phone number marks profileIncomplete and opens account sheet', async () => {
+    jest.useFakeTimers();
+    mockGoogleSignIn.mockResolvedValue({ data: { idToken: 'google-id-tok' } });
+    mockSignInWithCredential.mockResolvedValue({
+      user: {
+        uid: 'u-google-1',
+        email: 'google@prepassist.in',
+        displayName: 'Google Aspirant',
+        phoneNumber: '',
+        emailVerified: true,
+      },
+    });
+    mockGetDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ fullName: 'Google Aspirant', phoneNumber: '' }),
+    });
+
+    await social('Google');
+    jest.advanceTimersByTime(400);
+
+    expect(getS().stage).toBe('app');
+    expect(getS().me.profileIncomplete).toBe(true);
+    expect(getS().sheet.on).toBe(true);
+    expect(getS().sheet.key).toBe('account');
+    jest.useRealTimers();
+  });
+
+  test('Apple sign-in routes straight to app with profileIncomplete false and opens account sheet after 5s', async () => {
+    const origOS = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    jest.useFakeTimers();
+    try {
+      mockApplePerformRequest.mockResolvedValue({
+        user: 'apple-user-1',
+        identityToken: 'apple-id-tok',
+        nonce: 'nonce-1',
+        fullName: { givenName: 'Aarav', familyName: 'Mehta' },
+      });
+      mockAppleGetCredentialState.mockResolvedValue(1);
+      mockSignInWithCredential.mockResolvedValue({
+        user: {
+          uid: 'u-apple-1',
+          email: 'aarav@privaterelay.appleid.com',
+          displayName: 'Aarav Mehta',
+          phoneNumber: '',
+          emailVerified: true,
+        },
+      });
+      mockGetDoc.mockResolvedValue({
+        exists: () => true,
+        data: () => ({ fullName: 'Aarav Mehta', phoneNumber: '' }),
+      });
+
+      setS(s => ({ me: { ...s.me, phone: '' } }));
+      await social('Apple');
+
+      expect(getS().stage).toBe('app');
+      expect(getS().me.profileIncomplete).toBe(false);
+      expect(getS().sheet.on).toBe(false);
+
+      jest.advanceTimersByTime(5000);
+      jest.advanceTimersByTime(50);
+      expect(getS().sheet.on).toBe(true);
+      expect(getS().sheet.key).toBe('account');
+    } finally {
+      jest.useRealTimers();
+      Object.defineProperty(Platform, 'OS', { value: origOS, configurable: true });
+    }
+  });
+
+  test('AuthStage preserves editorial UI and adapts cleanly for phone OTP mode', () => {
+    setS(s => ({
+      stage: 'auth',
+      authMode: 'in',
+      loginPhoneStep: 'otp',
+      authF: { ...s.authF, inEmail: '9876543210', inOtp: '' },
+    }));
+    let r!: ReactTestRenderer.ReactTestRenderer;
+    testAct(() => {
+      r = ReactTestRenderer.create(React.createElement(AuthStage));
+    });
+    const txt = r.root
+      .findAllByType(Txt)
+      .map(t => (typeof t.props.children === 'string' ? t.props.children : ''))
+      .join('|');
+    expect(txt).toContain('Welcome back');
+    expect(txt).toContain('Email or Mobile');
+    expect(txt).toContain('SMS OTP');
+    expect(txt).toContain('Verify & Sign in');
+    testAct(() => {
+      r.unmount();
+    });
+  });
+
+  test('AuthStage hides Apple button on Android and renders HIG-compliant Apple (>=140x48) + 48x48 Google icon button on iOS', () => {
+    const origOS = Platform.OS;
+    try {
+      Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+      setS({ stage: 'auth', authMode: 'in' });
+      let rAndroid!: ReactTestRenderer.ReactTestRenderer;
+      testAct(() => {
+        rAndroid = ReactTestRenderer.create(React.createElement(AuthStage));
+      });
+      expect(rAndroid.root.findAllByProps({ testID: 'auth.social.google' }).length).toBeGreaterThan(0);
+      expect(rAndroid.root.findAllByProps({ testID: 'auth.social.apple' }).length).toBe(0);
+      testAct(() => {
+        rAndroid.unmount();
+      });
+
+      Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+      let rIos!: ReactTestRenderer.ReactTestRenderer;
+      testAct(() => {
+        rIos = ReactTestRenderer.create(React.createElement(AuthStage));
+      });
+      const googleBtn = rIos.root.findByProps({ testID: 'auth.social.google' });
+      const appleBtn = rIos.root.findByProps({ testID: 'auth.social.apple' });
+      const flatStyle = (s: unknown): Record<string, unknown> =>
+        Object.assign({}, ...(Array.isArray(s) ? s : [s]).filter(Boolean));
+      const gStyle = flatStyle(googleBtn.props.style);
+      const aStyle = flatStyle(appleBtn.props.style);
+      expect(gStyle.width).toBe(48);
+      expect(gStyle.height).toBe(48);
+      expect(aStyle.minWidth).toBeGreaterThanOrEqual(140);
+      expect(aStyle.height).toBe(48);
+      testAct(() => {
+        rIos.unmount();
+      });
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: origOS, configurable: true });
+    }
+  });
+
+  test('manual signup dispatches dual OTP before creating account and blocks existing phone on SMS verify', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCheckAuthAvailabilityAPI.mockResolvedValue({ available: true });
+      const phoneUser = {
+        uid: 'u-dual-1',
+        email: null,
+        displayName: null,
+        emailVerified: false,
+        phoneNumber: '+919876543210',
+        providerData: [{ providerId: 'phone' }],
+        reload: jest.fn().mockResolvedValue(undefined),
+      };
+      mockSignInWithCredential.mockResolvedValue({ user: phoneUser });
+      mockGetDoc.mockResolvedValue({ exists: () => false });
+      mockSetDoc.mockResolvedValue(undefined);
+      mockVerifyPhoneNumber.mockReturnValue({
+        on: (_ev: string, cb: (snap: { state: string; verificationId: string }) => void) => {
+          cb({ state: 'sent', verificationId: 'signup-ver-1' });
+        },
+      });
+
+      setS(s => ({
+        authF: {
+          ...s.authF,
+          upName: 'Dual User',
+          upPhone: '9876543210',
+          upEmail: 'dual@prepassist.in',
+          upPw: 'Strong@123',
+          upPw2: 'Strong@123',
+        },
+      }));
+      await submitAuth('up');
+
+      expect(getS().stage).toBe('verify');
+      expect(getS().signupPhone).toBe('+919876543210');
+      expect(getS().signupVerificationId).toBe('signup-ver-1');
+      expect(mockSendEmailOtpAPI).toHaveBeenCalledWith({
+        email: 'dual@prepassist.in',
+        fullName: 'Dual User',
+        purpose: 'signup',
+      });
+
+      // Verify 6-digit Email OTP
+      setS({ signupEmailOtp: '112233' });
+      await verifySignupEmailOtp();
+      expect(getS().signupEmailVerified).toBe(true);
+      expect(getS().signupEmailToken).toBe('email-tok-1');
+
+      // Verify 6-digit SMS OTP via signInWithCredential (no existing user)
+      setS({ signupOtp: '654321' });
+      await verifySignupPhoneOtp();
+      expect(mockSignInWithCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ verId: 'signup-ver-1', code: '654321' }),
+      );
+      expect(getS().signupPhoneVerified).toBe(true);
+
+      // Now both verified -> links EmailAuthProvider credential and advances to app
+      (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser =
+        phoneUser;
+      const p = verified();
+      await jest.advanceTimersByTimeAsync(1000);
+      await p;
+      expect(mockLinkWithCredential).toHaveBeenCalledWith(
+        phoneUser,
+        expect.objectContaining({ providerId: 'password', em: 'dual@prepassist.in' }),
+      );
+      expect(mockCompleteSignupAPI).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'dual@prepassist.in',
+          phoneNumber: '9876543210',
+          emailVerificationToken: 'email-tok-1',
+        }),
+      );
+      expect(getS().vfDone).toBe(true);
+      expect(getS().stage).toBe('app');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('verifySignupPhoneOtp blocks and signs out if phone already belongs to existing user', async () => {
+    mockSignInWithCredential.mockResolvedValue({
+      user: {
+        uid: 'existing-uid-99',
+        email: 'old@prepassist.in',
+        phoneNumber: '+919876543210',
+        providerData: [{ providerId: 'phone' }, { providerId: 'password' }],
+      },
+    });
+    mockGetDoc.mockResolvedValue({ exists: () => true, data: () => ({ tier: 'pro' }) });
+
+    setS({
+      stage: 'verify',
+      signupPhone: '+919876543210',
+      signupVerificationId: 'ver-existing-1',
+      signupOtp: '123456',
+    });
+    await verifySignupPhoneOtp();
+
+    expect(mockSignOut).toHaveBeenCalled();
+    expect(getS().stage).toBe('auth');
+    expect(getS().signupPhoneVerified).toBe(false);
+    expect(getS().authErr).toContain('upPhone');
+  });
+
+  test('verified() blocks advancing to app when only email OR only mobile is verified', async () => {
+    // Email verified only -> blocked
+    setS({
+      stage: 'verify',
+      signupEmailVerified: true,
+      signupPhone: '+919876543210',
+      signupPhoneVerified: false,
+    });
+    await verified();
+    expect(getS().stage).toBe('verify');
+    expect(getS().vfDone).toBe(false);
+    expect(getS().toast.msg).toContain('mobile number');
+
+    // Mobile verified only -> blocked
+    setS({
+      stage: 'verify',
+      signupEmailVerified: false,
+      signupPhone: '+919876543210',
+      signupPhoneVerified: true,
+    });
+    await verified();
+    expect(getS().stage).toBe('verify');
+    expect(getS().vfDone).toBe(false);
+    expect(getS().toast.msg).toContain('email');
+  });
+
+  test('signup surfaces SMS error toast instead of swallowing when verifyPhoneNumber fails', async () => {
+    mockCheckAuthAvailabilityAPI.mockResolvedValue({ available: true });
+    mockSendEmailOtpAPI.mockResolvedValue({ success: true });
+    mockVerifyPhoneNumber.mockImplementation(() => ({
+      on: (_evt: string, cb: (snap: { state: string; error?: Error }) => void) => {
+        cb({ state: 'error', error: new Error('auth/app-not-authorized') });
+      },
+    }));
+
+    setS({
+      stage: 'auth',
+      authMode: 'up',
+      authF: {
+        ...getS().authF,
+        upName: 'Aarav Rao',
+        upPhone: '9876543210',
+        upEmail: 'aarav@prepassist.in',
+        upPw: 'Secret123!',
+        upPw2: 'Secret123!',
+      },
+    });
+    await submitAuth('up');
+
+    expect(getS().stage).toBe('verify');
+    expect(getS().signupVerificationId).toBe('');
+    expect(getS().toast.msg).toContain('auth/app-not-authorized');
+  });
+});

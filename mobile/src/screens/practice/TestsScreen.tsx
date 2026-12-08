@@ -6,12 +6,15 @@
 //             span inline (line box 22.475... its own 13.775) Inter 700 9.5px, letter-spacing .95px, uppercase, --muted
 //   h5        Inter 600 14.5px / 21.025px; p 12.5px / 18.125px --muted
 //   .st       Inter 700 11.5px / 16.675px, letter-spacing .69px, uppercase, --brand
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Eyebrow, Icon } from '../../components';
 import { TESTS } from '../../data';
 import type { ViewDef } from '../../navigation/routes';
+import { getLiveTestSeriesList, subscribeLiveHydration } from '../../services/bootstrap';
+import { formatTestSeriesDate } from '../../services/quiz';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { font, palettes, Txt, useTheme } from '../../theme';
 import { PgHero, Sec } from './parts/PgHero';
 
@@ -45,22 +48,76 @@ function Tsi({ d, m, t, p, right, act: a }: { d: string; m: string; t: string; p
 
 function TestsScreen(): React.JSX.Element {
   const t = useTheme();
+  const [, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveSeries = live ? getLiveTestSeriesList() : [];
+  const completedSeries = live ? liveSeries.filter(ts => ts.attemptsCount > 0) : [];
   return (
     <>
       <PgHero title="Test Series" sub="Scheduled sectional and full-length tests. Each opens as a timed quiz." />
       <Sec>
         <Eyebrow style={{ marginBottom: 4 }}>Upcoming</Eyebrow>
-        {TESTS.map(x => (
-          <Tsi key={x.t} d={x.d} m={x.m} t={x.t} p={x.s} act="testStart" right={<Txt style={[s.st, { color: t.brand }]}>{x.st}</Txt>} />
-        ))}
+        {live ? (
+          liveSeries.length > 0 ? (
+            liveSeries.map((ts, idx) => (
+              <Tsi
+                key={ts.id}
+                d={String(idx + 1).padStart(2, '0')}
+                m="TEST"
+                t={ts.title}
+                p={`${ts.totalQuestions} Qs · ${ts.language}`}
+                act={`tqStart:${ts.id}`}
+                right={<Txt style={[s.st, { color: t.brand }]}>{ts.attemptsCount ? `Best ${ts.bestScore ?? 0}/${ts.totalQuestions}` : 'Start'}</Txt>}
+              />
+            ))
+          ) : (
+            <Tsi
+              d="PDF"
+              m="NEW"
+              t="No test series uploaded yet"
+              p="Convert a mock test PDF into a timed interactive test"
+              act="push:testquiz"
+              right={<Txt style={[s.st, { color: t.brand }]}>Upload</Txt>}
+            />
+          )
+        ) : (
+          TESTS.map(x => (
+            <Tsi key={x.t} d={x.d} m={x.m} t={x.t} p={x.s} act="testStart" right={<Txt style={[s.st, { color: t.brand }]}>{x.st}</Txt>} />
+          ))
+        )}
         <Eyebrow style={{ marginTop: 22, marginBottom: 4 }}>Completed</Eyebrow>
-        {[
-          ['18', 'Oct', 'Prelims Test 11 · Modern History', '68 / 100'],
-          ['11', 'Oct', 'Full-Length Mock 3', '94 / 200'],
-          ['4', 'Oct', 'Prelims Test 10 · Economy', '58 / 100'],
-        ].map(x => (
-          <Tsi key={x[2]} d={x[0]} m={x[1]} t={x[2]} p={`Score ${x[3]}`} act="push:history" right={<Icon name="chev" color={C.ink} />} />
-        ))}
+        {live ? (
+          completedSeries.length > 0 ? (
+            completedSeries.map(ts => {
+              const formatted = formatTestSeriesDate(ts.lastAttemptedAt || ts.createdAt);
+              const parts = formatted.replace(',', '').split(' ');
+              const day = parts[1] || parts[0] || '—';
+              const mon = parts[0] || '';
+              return (
+                <Tsi
+                  key={ts.id}
+                  d={day}
+                  m={mon}
+                  t={ts.title}
+                  p={`Score ${ts.bestScore ?? 0} / ${ts.totalQuestions}`}
+                  act="push:history"
+                  right={<Icon name="chev" color={C.ink} />}
+                />
+              );
+            })
+          ) : (
+            <Txt style={[s.p, { paddingVertical: 14 }]}>No completed tests yet.</Txt>
+          )
+        ) : (
+          [
+            ['18', 'Oct', 'Prelims Test 11 · Modern History', '68 / 100'],
+            ['11', 'Oct', 'Full-Length Mock 3', '94 / 200'],
+            ['4', 'Oct', 'Prelims Test 10 · Economy', '58 / 100'],
+          ].map(x => (
+            <Tsi key={x[2]} d={x[0]} m={x[1]} t={x[2]} p={`Score ${x[3]}`} act="push:history" right={<Icon name="chev" color={C.ink} />} />
+          ))
+        )}
       </Sec>
     </>
   );

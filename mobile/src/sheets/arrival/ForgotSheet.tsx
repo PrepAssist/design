@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from '../../actions';
 import { Btn, Fld, SheetFrame } from '../../components';
-import { getS } from '../../store';
+import { getS, setS } from '../../store';
 import { palettes } from '../../theme';
 import { Txt } from '../../theme/Txt';
 
@@ -18,7 +18,10 @@ function ForgotSheet(): React.JSX.Element {
       <Fld
         label="Email"
         value={email}
-        onChangeText={setEmail}
+        onChangeText={v => {
+          setEmail(v);
+          setS(s => ({ authF: { ...s.authF, inEmail: v } }));
+        }}
         keyboardType="email-address"
         autoCapitalize="none"
         testID="sheet.forgot.email"

@@ -3,7 +3,56 @@
 // The fields of the prototype's `S` that those views and handlers use, with the prototype's names, plus
 // the DOM state the HTML keeps in elements (named with a trailing comment saying which element).
 import type { InitialState, StateMv, StateTqLibItem } from '../../data/initialState';
+import type { QuizItem } from '../../data/practice';
 import type { QuizState } from '../../screens/practice/logic/quiz';
+
+/** Direct single-question seed passed from Syllabus Matrix linked questions into QuizScreen. */
+export interface DirectQuestionSeed {
+  id?: string;
+  questionText?: string;
+  question?: string;
+  options?: string[];
+  optionA?: string;
+  optionB?: string;
+  optionC?: string;
+  optionD?: string;
+  correctIndex?: number;
+  correctAnswer?: string;
+  explanation?: string;
+  topic?: string;
+  sub?: string;
+  pyq?: string;
+  st?: string[];
+  ask?: string;
+}
+
+export type ActiveQuizResumeQuestion = QuizItem & {
+  id?: string;
+  prompt?: string;
+  questionText?: string;
+  options?: string[];
+  correctIndex?: number;
+  explanation?: string;
+  subtopic?: string;
+};
+
+/** Saved in-progress quiz session persisted under `prepAssistActiveQuiz` for resume/discard. */
+export interface ActiveQuizResume {
+  id: string;
+  attemptId?: string;
+  subjectKey?: string;
+  topicKey?: string;
+  topic: string;
+  source: string;
+  testSeriesId?: string;
+  fromConvert?: boolean;
+  questions: ActiveQuizResumeQuestion[];
+  answers: Array<number | null>;
+  currentIndex: number;
+  score?: number;
+  durationSec?: number;
+  timestamp: number;
+}
 
 /** S.pqb (L7650). `sel` maps a question index to the picked option. */
 export interface PqbState {
@@ -11,6 +60,7 @@ export interface PqbState {
   sel: Record<number, number>;
   lang: string;
   done: number;
+  revision?: number;
 }
 
 /** S.tq (L7651) */
@@ -64,6 +114,18 @@ export interface PracticeSlice {
   engBusy: number;
   /** `.model.open` of #abModel / #evModel (A.modelOpen L7026). */
   modelOpen: Record<string, boolean>;
+  /** Target PQB question ID for Syllabus-to-PQB deep navigation. */
+  pqbTargetQuestionId: string | null;
+  /** Single linked question seed for direct QuizScreen drill from Syllabus Matrix. */
+  quizDirectQuestion: DirectQuestionSeed | null;
+  /** Question & paper seed for Mains evaluation launched from Syllabus/Answerbank. */
+  mvSeed: { q: string; paper?: string } | null;
+  /** Active resumable PDF/test-series quiz state from `prepAssistActiveQuiz`. */
+  activeQuizResume: ActiveQuizResume | null;
+  /** Per-series paused quiz snapshots so "My test series" always keeps Resume + Re-attempt. */
+  seriesPaused: Record<string, ActiveQuizResume>;
+  /** Active source filter on Quiz History screen ('all' | 'topic' | 'pdf' | 'pyq' | 'series'). */
+  historySourceFilter: string;
 }
 
 export function createPracticeSlice(seed: InitialState): PracticeSlice {
@@ -85,5 +147,11 @@ export function createPracticeSlice(seed: InitialState): PracticeSlice {
     mains: undefined,
     engBusy: 0,
     modelOpen: {},
+    pqbTargetQuestionId: null,
+    quizDirectQuestion: null,
+    mvSeed: null,
+    activeQuizResume: null,
+    seriesPaused: {},
+    historySourceFilter: 'all',
   };
 }

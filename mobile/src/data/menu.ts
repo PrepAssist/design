@@ -24,7 +24,8 @@ export type MtKey =
   | 'cloud'
   | 'tracker'
   | 'querydb'
-  | 'mindmaps';
+  | 'mindmaps'
+  | 'xrayhome';
 
 // Source: PrepAssist.html L7669-L7683 (MT)
 export const MT: Readonly<Record<string, MtValue>> = {
@@ -47,6 +48,7 @@ export const MT: Readonly<Record<string, MtValue>> = {
   tracker: { n: 'Notes Tracker', d: 'Subject folders that stay up to date', ic: 'learn', c: '#3E9A55' },
   querydb: { n: 'Query your Database', d: 'Generate notes from your own material', ic: 'bolt', c: '#6C5DD3' },
   mindmaps: { n: 'AI Mindmaps', d: 'Any topic as a visual map', ic: 'mindmap', c: '#0A97B8' },
+  xrayhome: { n: 'X-Ray Reader', d: 'Scan PDFs or pages for PYQ insights & MCQs', ic: 'xray', c: '#1B8AD3' },
 };
 
 export interface SylItem {

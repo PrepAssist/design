@@ -15,12 +15,13 @@ const pascal = s => s[0].toUpperCase() + s.slice(1);
 const VIEW_AREA = {
   quiz: 'practice', qbank: 'practice', pqb: 'practice', testquiz: 'practice', engine: 'practice', tests: 'practice', history: 'practice', mains: 'practice', mainsResult: 'practice', answerbank: 'practice', answer: 'practice', pastevals: 'practice',
   lesson: 'study', courses: 'study', course: 'study', note: 'study', mindmap: 'study', mindmaps: 'study', calendar: 'study', plan: 'study', article: 'study', saved: 'study',
-  noteshub: 'library', notesys: 'library', note2: 'library', tracker: 'library', folder: 'library', ntNote: 'library', xrayhome: 'library', xray: 'library', syllabus: 'library', upload: 'library', cloud: 'library', querydb: 'library',
+  noteshub: 'library', notesys: 'library', note2: 'library', tracker: 'library', folder: 'library', ntNote: 'library', xrayhome: 'library', xray: 'library', syllabus: 'library', upload: 'library', cloud: 'library', querydb: 'library', vaultChat: 'library',
   account: 'account', wallet: 'account', payments: 'account', upgrade: 'account', settings: 'account', status: 'account', legal: 'account', onestep: 'account',
 };
 const SHEET_AREA = {
   credits: 'account', revisions: 'tabs', forgot: 'arrival', changeEmail: 'arrival', account: 'account', prefs: 'account', language: 'account', subscription: 'account', payments: 'account', settings: 'account', privacy: 'account', coverage: 'tabs', allTools: 'tabs', upload: 'library', ledger: 'account', lowCredits: 'account', delAsk: 'account',
   mentor: 'study', search: 'study', editionCalendar: 'study', currentFilter: 'tabs', purchase: 'account', pqbAttempts: 'practice', syllabusTopic: 'library', syllabusFilter: 'library', savedAddLink: 'study', cloudDelete: 'library', trackerSplitPdf: 'library', trackerNewFolder: 'library', trackerOptional: 'library', xrayInsight: 'library', xrayTerm: 'library', noteNew: 'library', noteUpdates: 'library', trackerInbox: 'library',
+  shareIntent: 'library', pdfRange: 'library', vaultInspector: 'library', flashcardExpand: 'tabs',
 };
 // reference ids of sheets the HTML builds inline (no SHEETS key) -> our sheet key
 const ADHOC = [

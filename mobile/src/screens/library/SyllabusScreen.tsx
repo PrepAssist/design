@@ -1,32 +1,184 @@
 // Source: PrepAssist.html L7890-L7917 (VIEWS.syllabus)
 // Source: PrepAssist.html L4075-L4240 (.sy-hero, .sy-kpi, .cx-fbar, .cx-active, .sy-grp, .sy-gh, .sy-ts, .sy-t)
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { act } from '../../actions';
-import { Icon } from '../../components';
+import { Btn, Icon } from '../../components';
 import { SUBJ } from '../../data';
 import type { ViewDef } from '../../navigation/routes';
+import { fetchAllUpscKeywords, type UserKeywordAttendance } from '../../services/keywords';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore, setS } from '../../store';
 import { font, Txt } from '../../theme';
 import { SySearch, TlHero } from './parts';
-import { sylAll, sylGroups, sylStatus } from './syllabus/syl';
+import {
+  getAttendanceBreakdown,
+  setLiveKeywordTotals,
+  sylAll,
+  sylGroups,
+  sylStatus,
+} from './syllabus/syl';
 
 const GSC: Record<string, string> = { gs1: '#E8890C', gs2: '#1B8AD3', gs3: '#2F8A4A', gs4: '#6C5DD3' };
+const SYL_PAGE_SIZE = 15;
+
+type SylGroupEntry = ReturnType<typeof sylGroups>[number];
+
+const SyllabusGroupCard = React.memo(function SyllabusGroupCard({
+  entry,
+  isOpen,
+  live,
+  sylDone,
+  attMap,
+}: {
+  entry: SylGroupEntry;
+  isOpen: boolean;
+  live: boolean;
+  sylDone: Record<string, number>;
+  attMap: Record<string, UserKeywordAttendance>;
+}): React.JSX.Element {
+  const { g, gi, t } = entry;
+  const { ga, gt } = useMemo(() => {
+    if (!live) {
+      let a = 0;
+      let total = 0;
+      for (const [n, c] of g.t) {
+        a += sylDone[n] || 0;
+        total += c;
+      }
+      return { ga: a, gt: total };
+    }
+    let a = 0;
+    let total = 0;
+    for (const [n, c] of g.t) {
+      const done = getAttendanceBreakdown(n, attMap, sylDone).total;
+      a += done;
+      total += Math.max(done, c);
+    }
+    return { ga: a, gt: total };
+  }, [g, live, attMap, sylDone]);
+
+  const subjObj = SUBJ[g.s as keyof typeof SUBJ];
+  const subjColor = subjObj ? subjObj.hex : '#C8622B';
+
+  return (
+    <View style={s.grp}>
+      <Pressable
+        style={s.gh}
+        onPress={() => act('syOpen', String(gi))}
+        testID={`syllabus.group.${gi}`}
+      >
+        <View style={s.chevWrap}>
+          <Icon name={isOpen ? 'chevd' : 'chev'} size={16} color="#8A93A0" />
+        </View>
+        <View style={s.ghMid}>
+          <Txt style={s.ghSub}>
+            {`${g.p.toUpperCase().replace('GS', 'GS ')} · ${subjObj ? subjObj.n : 'Ethics'}`}
+          </Txt>
+          <Txt style={s.ghTitle}>{`#${g.g}`}</Txt>
+          <View style={s.barTrack}>
+            <View
+              style={[
+                s.barFill,
+                {
+                  width: `${Math.max(2, (ga / Math.max(1, gt)) * 100)}%`,
+                  backgroundColor: subjColor,
+                },
+              ]}
+            />
+          </View>
+        </View>
+        <Txt style={s.ghRatio}>{`${ga}/${gt.toLocaleString('en-IN')}`}</Txt>
+      </Pressable>
+
+      {isOpen ? (
+        <View style={s.topicsList}>
+          {t.map(x => {
+            const st = sylStatus(x);
+            return (
+              <Pressable
+                key={x.n}
+                style={s.topicRow}
+                onPress={() => act('syTopic', x.n)}
+                testID={`syllabus.topic.${x.n}`}
+              >
+                <View
+                  style={[
+                    s.topicDot,
+                    st === 'cov' && s.dotCov,
+                    st === 'pen' && s.dotPen,
+                  ]}
+                />
+                <Txt style={s.topicTitle}>{x.n}</Txt>
+                <View style={[s.topicPill, st === 'cov' && s.pillCov, st === 'pen' && s.pillPen]}>
+                  <Txt style={[s.topicPillTx, st === 'cov' && s.pillTxCov, st === 'pen' && s.pillTxPen]}>
+                    {`${x.a}/${x.c}`}
+                  </Txt>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+    </View>
+  );
+});
 
 function SyllabusScreen(): React.JSX.Element {
   const syl = useStore(s => s.syl);
   const sylDone = useStore(s => s.sylDone);
-  const all = sylAll(sylDone);
-  const groups = sylGroups({ syl, sylDone });
+  const attMap = useStore(s => s.attMap);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const [totalsRev, setTotalsRev] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(SYL_PAGE_SIZE);
 
-  const cnt = {
-    cov: all.filter(x => sylStatus(x) === 'cov').length,
-    pen: all.filter(x => sylStatus(x) === 'pen').length,
-    na: all.filter(x => sylStatus(x) === 'na').length,
-  };
-  const qa = all.reduce((s, x) => s + x.a, 0);
-  const qt = Math.max(1, all.reduce((s, x) => s + x.c, 0));
+  useEffect(() => {
+    setVisibleCount(SYL_PAGE_SIZE);
+  }, [syl.p, syl.st, syl.q]);
+
+  useEffect(() => {
+    if (!live) return;
+    let alive = true;
+    fetchAllUpscKeywords()
+      .then(items => {
+        if (!alive || items.length === 0) return;
+        setLiveKeywordTotals(items);
+        setTotalsRev(v => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [live]);
+
+  const all = useMemo(() => {
+    void totalsRev;
+    return sylAll(sylDone, attMap);
+  }, [sylDone, attMap, totalsRev]);
+  const groups = useMemo(() => {
+    void totalsRev;
+    return sylGroups({ syl, sylDone, attMap });
+  }, [syl, sylDone, attMap, totalsRev]);
+  const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
+  const remainingGroups = Math.max(0, groups.length - visibleGroups.length);
+
+  const { cnt, qa, qt } = useMemo(() => {
+    let cov = 0;
+    let pen = 0;
+    let na = 0;
+    let totalAttempted = 0;
+    let totalCap = 0;
+    for (const x of all) {
+      const st = sylStatus(x);
+      if (st === 'cov') cov += 1;
+      else if (st === 'pen') pen += 1;
+      else na += 1;
+      totalAttempted += x.a;
+      totalCap += x.c;
+    }
+    return { cnt: { cov, pen, na }, qa: totalAttempted, qt: Math.max(1, totalCap) };
+  }, [all]);
   const frac = qa / qt;
   const pctStr = (frac * 100).toFixed(1);
 
@@ -121,76 +273,27 @@ function SyllabusScreen(): React.JSX.Element {
       ) : null}
 
       <View style={s.listWrap}>
-        {groups.length ? (
-          groups.map(({ g, gi, t }) => {
-            const ga = g.t.reduce((sum, [n]) => sum + (sylDone[n] || 0), 0);
-            const gt = g.t.reduce((sum, x) => sum + x[1], 0);
-            const isOpen = syl.open[gi] || !!syl.q;
-            const subjObj = SUBJ[g.s as keyof typeof SUBJ];
-            const subjColor = subjObj ? subjObj.c : '#C8622B';
-
-            return (
-              <View key={gi} style={s.grp}>
-                <Pressable
-                  style={s.gh}
-                  onPress={() => act('syOpen', String(gi))}
-                  testID={`syllabus.group.${gi}`}
-                >
-                  <View style={s.chevWrap}>
-                    <Icon name={isOpen ? 'chevd' : 'chev'} size={16} color="#8A93A0" />
-                  </View>
-                  <View style={s.ghMid}>
-                    <Txt style={s.ghSub}>
-                      {`${g.p.toUpperCase().replace('GS', 'GS ')} · ${subjObj ? subjObj.n : 'Ethics'}`}
-                    </Txt>
-                    <Txt style={s.ghTitle}>{`#${g.g}`}</Txt>
-                    <View style={s.barTrack}>
-                      <View
-                        style={[
-                          s.barFill,
-                          {
-                            width: `${Math.max(2, (ga / Math.max(1, gt)) * 100)}%`,
-                            backgroundColor: subjColor,
-                          },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                  <Txt style={s.ghRatio}>{`${ga}/${gt.toLocaleString('en-IN')}`}</Txt>
-                </Pressable>
-
-                {isOpen ? (
-                  <View style={s.topicsList}>
-                    {t.map(x => {
-                      const st = sylStatus(x);
-                      return (
-                        <Pressable
-                          key={x.n}
-                          style={s.topicRow}
-                          onPress={() => act('syTopic', x.n)}
-                          testID={`syllabus.topic.${x.n}`}
-                        >
-                          <View
-                            style={[
-                              s.topicDot,
-                              st === 'cov' && s.dotCov,
-                              st === 'pen' && s.dotPen,
-                            ]}
-                          />
-                          <Txt style={s.topicTitle}>{x.n}</Txt>
-                          <View style={[s.topicPill, st === 'cov' && s.pillCov, st === 'pen' && s.pillPen]}>
-                            <Txt style={[s.topicPillTx, st === 'cov' && s.pillTxCov, st === 'pen' && s.pillTxPen]}>
-                              {`${x.a}/${x.c}`}
-                            </Txt>
-                          </View>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
-              </View>
-            );
-          })
+        {visibleGroups.length ? (
+          <>
+            {visibleGroups.map(entry => (
+              <SyllabusGroupCard
+                key={entry.gi}
+                entry={entry}
+                isOpen={Boolean(syl.open[entry.gi] || syl.q)}
+                live={live}
+                sylDone={sylDone}
+                attMap={attMap}
+              />
+            ))}
+            {remainingGroups > 0 ? (
+              <Btn
+                variant="line"
+                wide
+                label={`Show more sections (${remainingGroups} remaining)`}
+                onPress={() => setVisibleCount(c => c + SYL_PAGE_SIZE)}
+              />
+            ) : null}
+          </>
         ) : (
           <View style={s.empty}>
             <Txt style={s.emptyB}>No topics match</Txt>

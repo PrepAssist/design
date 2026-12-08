@@ -3,8 +3,8 @@
 // Computed from reference/android/view-upgrade, -topup, -pack-selected, -pro, -ultimate.
 // Focus view: the page is `.scroll.ug-scroll` (padding-bottom 100) holding the hero and the body.
 // Not ported: text-underline-offset (React Native draws the underline at the font's own offset).
-import React, { useEffect, useRef } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useEffect, useReducer, useRef } from 'react';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import type { LayoutChangeEvent } from 'react-native';
 import Animated, {
   Easing,
@@ -23,6 +23,9 @@ import { PACKS, PLANS, PLAN_N, TH } from '../../data/plans';
 import type { PlansItem } from '../../data/plans';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
+import { calculateStorageLimit } from '../../services/credits';
+import { resolveDisplayPrice, subscribeStoreKitPrices } from '../../services/iap';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { easeCss, useTransition } from '../../shell/anim';
 import { useStore } from '../../store';
 import { font, Txt, useInsets, usePlan, useTheme } from '../../theme';
@@ -79,6 +82,23 @@ const HERO_BG = {
 
 /** Per-card colours (.ug-card.u-*, .u-* .ug-ic, .u-* .ug-f li span, .u-ultimate text) */
 const CARD = {
+  starter: {
+    box: {
+      boxShadow:
+        '0px 0px 0px 1.5px #0EA5E9, 0px 20px 34px -26px rgba(14, 165, 233, 0.55)',
+      backgroundImage:
+        'radial-gradient(80% 50% at 100% 0%, #E0F2FE, #FFFFFF 60%)',
+    },
+    ic: { backgroundColor: '#E0F2FE' },
+    icC: '#0EA5E9',
+    chk: { bg: '#E6F4EA', fg: '#2F8A4A' },
+    h3: '#25272D',
+    sub: '#7A8494',
+    desc: '#4A505B',
+    li: '#25272D',
+    price: '#25272D',
+    fine: '#9AA3AF',
+  },
   pro: {
     box: {
       boxShadow:
@@ -132,6 +152,32 @@ const CARD = {
 } as const;
 type CardId = keyof typeof CARD;
 
+const STARTER_PLAN: PlansItem = {
+  id: 'starter',
+  n: 'Starter Monthly',
+  kind: 'Monthly plan',
+  p: 10,
+  credits: 1,
+  ic: 'spark',
+  desc: 'A trial tier to test live AI pipelines and monthly credit refills.',
+  f: [
+    '1 AI credit every month',
+    'Trial pipeline execution',
+    'Entry-level analytics',
+  ],
+};
+
+const APPLE_EULA_URL =
+  'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/';
+
+function openTermsOfUse(): void {
+  if (Platform.OS === 'ios') {
+    Linking.openURL(APPLE_EULA_URL).catch(() => act('push:legal:terms'));
+    return;
+  }
+  act('push:legal:terms');
+}
+
 function Links({
   color,
   size,
@@ -157,7 +203,7 @@ function Links({
         Privacy
       </Txt>
       {' · '}
-      <Txt style={a} onPress={() => act('push:legal:terms')}>
+      <Txt style={a} onPress={openTermsOfUse}>
         Terms
       </Txt>
     </>
@@ -166,9 +212,40 @@ function Links({
 
 function Card({ p }: { p: PlansItem }): React.JSX.Element {
   const M = useStore(st => st.me);
+  const live = isLiveSession() && !isDemoHarnessMode();
   const id = p.id as CardId;
   const C = CARD[id];
-  const cur = p.id === 'vault' ? M.vault : M.plan === p.id;
+  const currentTier =
+    M.plan === 'ultimate'
+      ? 'ultimate'
+      : M.plan === 'pro'
+        ? 'pro'
+        : M.rawTier === 'starter'
+          ? 'starter'
+          : 'free';
+  const totalLimit = calculateStorageLimit({
+    tier: currentTier,
+    storageLimitBytes: M.storageLimitBytes,
+    hasCloudNotes: currentTier === 'free' ? M.vault : false,
+  });
+  const maxLimit =
+    currentTier === 'ultimate'
+      ? 3 * 1024 * 1024 * 1024
+      : currentTier === 'pro'
+        ? 2 * 1024 * 1024 * 1024
+        : 1024 * 1024 * 1024;
+  const displayMax =
+    currentTier === 'ultimate' ? '3 GB' : currentTier === 'pro' ? '2 GB' : '1 GB';
+  const hasReachedMaxStorage =
+    live && p.id === 'vault' && (Boolean(M.isUnlimitedStorage) || totalLimit >= maxLimit);
+  const cur =
+    p.id === 'vault'
+      ? live
+        ? false
+        : M.vault
+      : p.id === 'starter'
+        ? M.rawTier === 'starter' && M.plan === 'free'
+        : M.plan === p.id;
   const ult = id === 'ultimate';
   return (
     <View style={[s.card, C.box]}>
@@ -190,7 +267,7 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
           <Txt style={[s.chS, { color: C.sub }]}>{p.kind}</Txt>
         </View>
         <View style={s.price}>
-          <Txt style={[s.priceB, { color: C.price }]}>{'₹' + p.p}</Txt>
+          <Txt style={[s.priceB, { color: C.price }]}>{resolveDisplayPrice('plan', p.id, p.p)}</Txt>
           <Txt style={[s.priceS, { color: C.sub }]}>/month</Txt>
         </View>
       </View>
@@ -212,6 +289,23 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
             Your current plan
           </Txt>
         </View>
+      ) : hasReachedMaxStorage ? (
+        <View>
+          <View style={s.limitWarn}>
+            <Txt style={s.limitWarnT}>
+              {`You have reached the maximum storage limit (${displayMax}) for your plan. Clear up space in your Cloud Vault to add more.`}
+            </Txt>
+          </View>
+          <Pressable
+            disabled
+            style={[s.btn, s.btnDisabled]}
+            onPress={() => {}}
+            testID="upgrade.buy.vault"
+          >
+            <Icon name="lock" size={18} color="#7A8494" />
+            <Txt style={[s.btnT, { color: '#7A8494' }]}>Limit Reached</Txt>
+          </Pressable>
+        </View>
       ) : p.id === 'pro' ? (
         <PenCTA
           tone="pro"
@@ -219,6 +313,15 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
           onPress={() => act('buy:plan:pro')}
           testID="upgrade.buy.pro"
         />
+      ) : p.id === 'starter' ? (
+        <Pressable
+          style={[s.btn, s.btnStarter]}
+          onPress={() => act('buy:plan:starter')}
+          testID="upgrade.buy.starter"
+        >
+          <Icon name="spark" size={18} color="#fff" />
+          <Txt style={[s.btnT, { color: '#fff' }]}>Unlock Starter</Txt>
+        </Pressable>
       ) : (
         <Pressable
           style={[s.btn, ult ? s.btnU : s.btnV]}
@@ -231,7 +334,11 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
             color={ult ? '#2A1D05' : '#fff'}
           />
           <Txt style={[s.btnT, { color: ult ? '#2A1D05' : '#fff' }]}>
-            {ult ? 'Go Ultimate' : 'Unlock Cloud Vault'}
+            {ult
+              ? 'Go Ultimate'
+              : live && M.vault
+                ? 'Extend Cloud Vault (+1GB)'
+                : 'Unlock Cloud Vault'}
           </Txt>
         </Pressable>
       )}
@@ -285,7 +392,7 @@ function ThemeStrip(): React.JSX.Element {
           </View>
         ))}
       </View>
-      {cur !== 'free' ? (
+      {cur !== 'free' && (!isLiveSession() || isDemoHarnessMode()) ? (
         <Pressable
           style={s.free}
           onPress={() => act('planFree')}
@@ -320,7 +427,7 @@ const AnimatedTxt = Animated.createAnimatedComponent(Txt);
 
 /** .ug-pk button (+ .on), transition all .2s (ease) */
 function Pack({ i, on }: { i: number; on: boolean }): React.JSX.Element {
-  const k = PACKS[i];
+  const k = i === -1 ? { c: 1, p: 10 } : PACKS[i];
   const v = useTransition(on ? 1 : 0, 200, easeCss);
   const grad = useAnimatedStyle(() => ({ opacity: v.value }));
   const b = useAnimatedStyle(() => ({
@@ -346,8 +453,10 @@ function Pack({ i, on }: { i: number; on: boolean }): React.JSX.Element {
         </View>
       ) : null}
       <AnimatedTxt style={[s.pkB, b]}>{String(k.c)}</AnimatedTxt>
-      <AnimatedTxt style={[s.pkS, sp]}>credits</AnimatedTxt>
-      <AnimatedTxt style={[s.pkM, sm]}>{'₹' + k.p}</AnimatedTxt>
+      <AnimatedTxt style={[s.pkS, sp]}>
+        {k.c === 1 ? 'credit' : 'credits'}
+      </AnimatedTxt>
+      <AnimatedTxt style={[s.pkM, sm]}>{resolveDisplayPrice('pack', String(k.c), k.p)}</AnimatedTxt>
     </Pressable>
   );
 }
@@ -356,8 +465,10 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
   const { sat } = useInsets();
   const plan = usePlan();
   const M = useStore(st => st.me);
+  const [, bumpPrices] = useReducer(x => x + 1, 0);
   const ref = useRef<Scrollable | null>(null);
   const packsY = useRef<number | null>(null);
+  useEffect(() => subscribeStoreKitPrices(() => bumpPrices()), []);
   useEffect(() => {
     registerUpgrade(entryKey, {
       scrollTo: o => ref.current?.scrollTo(o),
@@ -379,7 +490,15 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
     packsY.current = bodyY.current + e.nativeEvent.layout.y;
     setUpgradePacksY(entryKey, packsY.current);
   };
-  const pk = PACKS[M.pack];
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const showDevSkus = live;
+  const selectedPackIdx =
+    M.pack === -1 && showDevSkus
+      ? -1
+      : M.pack >= 0 && M.pack < PACKS.length
+        ? M.pack
+        : 0;
+  const pk = selectedPackIdx === -1 ? { c: 1, p: 10 } : PACKS[selectedPackIdx];
   return (
     <ScrollView
       ref={(n: Scrollable | null) => {
@@ -393,7 +512,7 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
       <View
         style={[
           s.hero,
-          { paddingTop: sat + 8, backgroundImage: HERO_BG[plan] },
+          { paddingTop: sat + 8, backgroundImage: HERO_BG[plan] ?? HERO_BG.free },
         ]}
       >
         {SPK.map((_, i) => (
@@ -418,13 +537,15 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
         </View>
         <View style={s.cur}>
           <Icon
-            name={M.plan === 'free' ? 'shield' : 'spark'}
+            name={M.plan === 'free' && M.rawTier !== 'starter' ? 'shield' : 'spark'}
             size={13}
             color="#FFD27A"
           />
-          <Txt style={s.curT}>{`You’re on ${PLAN_N[M.plan]}${
-            M.vault ? ' + Vault' : ''
-          }`}</Txt>
+          <Txt style={s.curT}>{`You’re on ${
+            M.rawTier === 'starter' && M.plan === 'free'
+              ? 'Starter Monthly'
+              : PLAN_N[M.plan] ?? PLAN_N.free
+          }${M.vault ? ' + Vault' : ''}`}</Txt>
         </View>
         <Txt style={s.h1}>
           {'Supercharge your '}
@@ -450,6 +571,7 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
         </View>
       </View>
       <View style={s.body} onLayout={onBody}>
+        {showDevSkus ? <Card key={STARTER_PLAN.id} p={STARTER_PLAN} /> : null}
         {PLANS.map(p => (
           <Card key={p.id} p={p} />
         ))}
@@ -465,21 +587,22 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
             </View>
           </View>
           <View style={s.pkRow}>
+            {showDevSkus ? <Pack key={-1} i={-1} on={selectedPackIdx === -1} /> : null}
             {PACKS.map((_, i) => (
-              <Pack key={i} i={i} on={M.pack === i} />
+              <Pack key={i} i={i} on={selectedPackIdx === i} />
             ))}
           </View>
           <View style={s.tot}>
             <View>
               <Txt style={s.totS}>Total</Txt>
-              <Txt style={s.totB}>{'₹' + pk.p}</Txt>
+              <Txt style={s.totB}>{resolveDisplayPrice('pack', String(pk.c), pk.p)}</Txt>
               <Txt style={s.totP}>{`₹${(pk.p / pk.c).toFixed(
                 2,
               )} per credit`}</Txt>
             </View>
             <Pressable
               style={s.totBtn}
-              onPress={() => act('buy:pack:' + M.pack)}
+              onPress={() => act('buy:pack:' + selectedPackIdx)}
               testID="upgrade.buyPack"
             >
               <Txt style={s.totBtnT}>Buy pack</Txt>
@@ -491,7 +614,7 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
           {
             'Subscriptions renew automatically unless cancelled at least 24 hours before the end of the current billing period.\n'
           }
-          <Txt style={s.legalA} onPress={() => act('push:legal:terms')}>
+          <Txt style={s.legalA} onPress={openTermsOfUse}>
             Terms of Use
           </Txt>
           {' · '}
@@ -693,6 +816,27 @@ const s = StyleSheet.create({
   btnV: {
     backgroundColor: '#0E9A8A',
     boxShadow: '0px 14px 24px -14px rgba(14, 154, 138, 0.9)',
+  },
+  btnStarter: {
+    backgroundColor: '#0EA5E9',
+    boxShadow: '0px 14px 24px -14px rgba(14, 165, 233, 0.85)',
+  },
+  btnDisabled: { backgroundColor: '#E6EBF1' },
+  limitWarn: {
+    backgroundColor: '#FDECEC',
+    borderWidth: 1,
+    borderColor: '#F3D1CE',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginBottom: 10,
+  },
+  limitWarnT: {
+    ...font('sans', 600),
+    fontSize: 11.5,
+    lineHeight: 16.675,
+    color: '#C0392B',
+    textAlign: 'center',
   },
   now: { backgroundColor: '#E6F4EA' },
   nowU: { backgroundColor: 'rgba(255, 255, 255, 0.1)' },

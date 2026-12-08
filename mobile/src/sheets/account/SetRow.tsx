@@ -15,20 +15,30 @@ const C = palettes.free;
 export function SetTog({
   label,
   initial,
+  value,
+  onToggle,
   testID,
 }: {
   label: string;
   initial: boolean;
+  value?: boolean;
+  onToggle?: (next: boolean) => void;
   testID?: string;
 }): React.JSX.Element {
-  const [on, setOn] = useState(initial);
+  const [localOn, setLocalOn] = useState(initial);
+  const on = value !== undefined ? value : localOn;
+  const toggle = () => {
+    const next = !on;
+    if (value === undefined) setLocalOn(next);
+    onToggle?.(next);
+  };
   return (
     <View style={s.set}>
       <Txt style={s.span}>{label}</Txt>
       <Tog
         on={on}
         label="Toggle"
-        onPress={() => act('tog', undefined, { toggle: () => setOn(x => !x) })}
+        onPress={() => act('tog', undefined, { toggle })}
         testID={testID}
       />
     </View>

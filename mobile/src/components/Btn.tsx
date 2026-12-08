@@ -11,12 +11,12 @@
 // An icon in the HTML is `ic('name')` before the label: 20px, stroke = the text colour.
 // Not part of the shared class (apply through `style`): `.qz-foot .btn[disabled]{opacity:.35}` (L2672).
 // The :hover backgrounds (L85, L87) have no touch equivalent.
-import React, { useState } from 'react';
+import React from 'react';
 import { Pressable, StyleSheet } from 'react-native';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import type { IconName } from '../icons/iconPaths.generated';
-import { easeCss, useTransition } from '../shell/anim';
+import { easeCss } from '../shell/anim';
 import { font } from '../theme/fonts';
 import { palettes } from '../theme/tokens';
 import { Txt } from '../theme/Txt';
@@ -64,8 +64,7 @@ const styles = StyleSheet.create({
 
 export function Btn({ variant, small, wide, label, icon, children, onPress, disabled, style, textStyle, testID }: BtnProps): React.JSX.Element {
   const theme = useTheme();
-  const [down, setDown] = useState(false);
-  const scale = useTransition(down ? 0.98 : 1, 150, easeCss);
+  const scale = useSharedValue(1);
   const pressed = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
   const filled = variant === 'brand' || variant === 'ink';
   const color = filled ? '#FFFFFF' : variant === 'ghost' ? theme.ink2 : theme.ink;
@@ -74,8 +73,12 @@ export function Btn({ variant, small, wide, label, icon, children, onPress, disa
       <Pressable
         style={[styles.btn, small && styles.sm, wide && styles.wide, filled && { backgroundColor: theme.brand }, variant === 'line' && styles.line, style]}
         onPress={onPress}
-        onPressIn={() => setDown(true)}
-        onPressOut={() => setDown(false)}
+        onPressIn={() => {
+          scale.value = withTiming(0.98, { duration: 80, easing: easeCss });
+        }}
+        onPressOut={() => {
+          scale.value = withTiming(1, { duration: 100, easing: easeCss });
+        }}
         disabled={disabled}
         accessibilityRole="button"
         accessibilityState={{ disabled: !!disabled }}

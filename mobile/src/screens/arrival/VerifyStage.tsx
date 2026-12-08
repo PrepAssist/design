@@ -4,10 +4,12 @@
 // Source: PrepAssist.html L5979-L5985 (resend)
 // Source: PrepAssist.html L1167-L1191 (VERIFY v2: .vf2, .vf2-main, .vf-ill and its keyframes, .vf2-t, .vf2-p, .vf2-links)
 // Values from reference/android stage-verify, stage-verify-resent, stage-verify-verified.
-import React, { useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import Animated, {
   Easing,
+  cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -19,9 +21,16 @@ import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from 
 import { act } from '../../actions';
 import { PenCTA } from '../../components';
 import { useTransition } from '../../shell/anim';
-import { useStore } from '../../store';
+import { setS, useStore } from '../../store';
 import { font, palettes, useInsets } from '../../theme';
 import { Txt } from '../../theme/Txt';
+import {
+  formatPhoneE164,
+  resendSignupEmailOtp,
+  resendSignupPhoneOtp,
+  verifySignupEmailOtp,
+  verifySignupPhoneOtp,
+} from './flow';
 import { Ul } from './Ul';
 
 const C = palettes.free;
@@ -48,6 +57,11 @@ function Illustration({ done, run }: { done: boolean; run: number }): React.JSX.
   // .spx{animation:tw2 3s ease-in-out infinite}  @keyframes tw2{50%{opacity:.35}}
   const tw = useSharedValue(1);
   useEffect(() => {
+    if (run < 0) {
+      cancelAnimation(hv);
+      cancelAnimation(tw);
+      return;
+    }
     hv.value = 0;
     hv.value = withRepeat(
       withSequence(withTiming(1, { duration: 2500, easing: EASE_IN_OUT }), withTiming(0, { duration: 2500, easing: EASE_IN_OUT })),
@@ -60,6 +74,10 @@ function Illustration({ done, run }: { done: boolean; run: number }): React.JSX.
       withSequence(withTiming(0.35, { duration: 1500, easing: EASE_IN_OUT }), withTiming(1, { duration: 1500, easing: EASE_IN_OUT })),
       -1,
     );
+    return () => {
+      cancelAnimation(hv);
+      cancelAnimation(tw);
+    };
   }, [run, hv, up, tw]);
   // .okc,.okp: opacity 0, scale(.4) about (166,74) -> .done: none; transition all .45s cubic-bezier(.3,1.6,.5,1)
   const ok = useTransition(done ? 1 : 0, 450, Easing.bezier(0.3, 1.6, 0.5, 1));
@@ -137,51 +155,150 @@ function Illustration({ done, run }: { done: boolean; run: number }): React.JSX.
 function VerifyStage(): React.JSX.Element {
   const { sat, sab } = useInsets();
   const done = useStore(s => s.vfDone);
-  const email = useStore(s => s.user.email);
-  const resendN = useStore(s => s.resendN);
+  const email = useStore(s => s.user.email || s.authF.upEmail || s.authF.inEmail);
+  const signupPhone = useStore(s => s.signupPhone);
+  const upPhone = useStore(s => s.authF.upPhone);
+  const mePhone = useStore(s => s.me.phone);
+  const signupPhoneVerified = useStore(s => s.signupPhoneVerified);
+  const signupVerificationId = useStore(s => s.signupVerificationId);
+  const signupOtp = useStore(s => s.signupOtp);
+  const signupEmailVerified = useStore(s => s.signupEmailVerified);
+  const signupEmailOtp = useStore(s => s.signupEmailOtp);
+  const resolvedPhone =
+    signupPhone ||
+    (upPhone && upPhone.replace(/\D/g, '').length >= 10 ? formatPhoneE164(upPhone) : '') ||
+    (mePhone && mePhone.replace(/\D/g, '').length >= 10 ? formatPhoneE164(mePhone) : '');
   // CSS animations restart when the stage is shown again
   const run = useStore(s => (s.stage === 'verify' ? s.stageShown : -1));
+  const scrollRef = useRef<ScrollViewInstance>(null);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const showSub = Keyboard.addListener(showEvent, () => {
+      setTimeout(() => {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      }, 80);
+    });
+    return () => {
+      showSub.remove();
+    };
+  }, []);
 
   return (
-    <View style={styles.stage} testID="verify">
+    <KeyboardAvoidingView
+      style={styles.stage}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      testID="verify">
       <View style={[styles.vf2, { paddingTop: sat + 14, paddingBottom: sab + 20 }]}>
-        <View style={styles.main}>
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={styles.main}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled">
           <Illustration done={done} run={run} />
-          <Txt style={styles.t}>{done ? 'Email verified' : 'Check your inbox'}</Txt>
+          <Txt style={styles.t}>{done ? 'Account verified' : 'Verify your account'}</Txt>
           {done ? (
             <Txt style={styles.p}>You’re all set. Your desk is ready.</Txt>
           ) : (
             <View style={styles.pBox}>
-              <Txt style={styles.p}>We’ve sent a verification link to</Txt>
-              <View style={styles.pRow}>
-                <Txt style={[styles.p, styles.pB]}>{email}</Txt>
-                <Ul label="Change" textStyle={styles.change} style={styles.changeBox} onPress={() => act('changeEmail')} testID="verify.change" />
+              <Txt style={styles.p}>
+                {resolvedPhone
+                  ? 'Enter the 6-digit OTP codes sent to your email and mobile'
+                  : 'Enter the 6-digit OTP code sent to your email'}
+              </Txt>
+              <View style={styles.smsBox}>
+                {signupEmailVerified ? (
+                  <Txt style={styles.smsOk} testID="verify.emailVerified">
+                    {`✓ Email ${email} verified`}
+                  </Txt>
+                ) : (
+                  <>
+                    <Txt style={styles.smsLbl}>{`Email OTP sent to ${email}`}</Txt>
+                    <View style={styles.smsRow}>
+                      <TextInput
+                        style={styles.smsInput}
+                        value={signupEmailOtp}
+                        onChangeText={v => setS({ signupEmailOtp: v.replace(/\D/g, '').slice(0, 6) })}
+                        placeholder="6-digit Email OTP"
+                        placeholderTextColor="#8A909B"
+                        keyboardType="number-pad"
+                        maxLength={6}
+                        testID="verify.emailOtp"
+                      />
+                      <Pressable
+                        style={styles.smsBtn}
+                        onPress={() => { verifySignupEmailOtp().catch(() => { }); }}
+                        testID="verify.emailVerify">
+                        <Txt style={styles.smsBtnT}>Verify</Txt>
+                      </Pressable>
+                    </View>
+                    <Ul
+                      label="Resend Email OTP"
+                      textStyle={styles.smsResend}
+                      onPress={() => { resendSignupEmailOtp().catch(() => { }); }}
+                      testID="verify.emailResend"
+                    />
+                  </>
+                )}
               </View>
+              {resolvedPhone ? (
+                <View style={styles.smsBox}>
+                  {signupPhoneVerified ? (
+                    <Txt style={styles.smsOk} testID="verify.phoneVerified">
+                      {`✓ Mobile ${resolvedPhone} verified`}
+                    </Txt>
+                  ) : (
+                    <>
+                      <Txt style={styles.smsLbl}>
+                        {signupVerificationId
+                          ? `SMS OTP sent to ${resolvedPhone}`
+                          : `SMS OTP not sent yet to ${resolvedPhone} — tap Resend SMS OTP`}
+                      </Txt>
+                      <View style={styles.smsRow}>
+                        <TextInput
+                          style={styles.smsInput}
+                          value={signupOtp}
+                          onChangeText={v => setS({ signupOtp: v.replace(/\D/g, '').slice(0, 6) })}
+                          placeholder="6-digit SMS OTP"
+                          placeholderTextColor="#8A909B"
+                          keyboardType="number-pad"
+                          maxLength={6}
+                          testID="verify.phoneOtp"
+                        />
+                        <Pressable
+                          style={styles.smsBtn}
+                          onPress={() => { verifySignupPhoneOtp().catch(() => { }); }}
+                          testID="verify.phoneVerify">
+                          <Txt style={styles.smsBtnT}>Verify</Txt>
+                        </Pressable>
+                      </View>
+                      <Ul
+                        label="Resend SMS OTP"
+                        textStyle={styles.smsResend}
+                        onPress={() => { resendSignupPhoneOtp().catch(() => { }); }}
+                        testID="verify.phoneResend"
+                      />
+                    </>
+                  )}
+                </View>
+              ) : null}
             </View>
           )}
-        </View>
+        </ScrollView>
         <View>
           <PenCTA
-            label={done ? 'Opening your desk' : 'I’ve verified'}
-            accessibilityLabel="I’ve verified my email"
+            label={done ? 'Opening your desk' : 'Complete & continue'}
+            accessibilityLabel="Complete verification and continue"
             onPress={() => act('verified')}
             testID="verify.verified"
           />
           <View style={styles.links}>
-            <Ul
-              label={resendN > 0 ? `Resend in ${resendN}s` : 'Resend link'}
-              textStyle={resendN > 0 ? styles.linkOff : styles.link}
-              noLine={resendN > 0}
-              disabled={resendN > 0}
-              onPress={() => act('resend')}
-              testID="verify.resend"
-            />
-            <Txt style={styles.dot}>·</Txt>
             <Ul label="Log out" textStyle={styles.link} onPress={() => act('logout')} testID="verify.logout" />
           </View>
         </View>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -193,8 +310,9 @@ const styles = StyleSheet.create({
   },
   // .vf2: column, padding 14 22 20 (+ sat / sab)
   vf2: { flex: 1, paddingTop: 14, paddingHorizontal: 22, paddingBottom: 20 },
+  scroll: { flex: 1 },
   // .vf2-main: margin auto 0, column, centred
-  main: { marginVertical: 'auto', alignItems: 'center' },
+  main: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 8 },
   ill: { width: ILL_W, height: ILL_H },
   okBox: { position: 'absolute', left: 154 * K, top: 62 * K, width: 24 * K, height: 24 * K },
   // .vf2-t: Inter Tight 800 28px / 40.6px, -0.84px, #14161C, margin-top 22
@@ -214,6 +332,44 @@ const styles = StyleSheet.create({
   // .vf2-links .ul[aria-disabled=true]{color:var(--faint);text-decoration:none}
   linkOff: { ...font('sans', 600), fontSize: 13.5, lineHeight: 19.575, color: C.faint },
   dot: { fontSize: 13.5, lineHeight: 19.575, color: C.faint },
+  smsBox: {
+    marginTop: 14,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E3E7ED',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    gap: 8,
+  },
+  smsLbl: { ...font('sans', 600), fontSize: 12.5, lineHeight: 17, color: C.ink2 },
+  smsOk: { ...font('sans', 700), fontSize: 13, lineHeight: 18, color: '#2F8A4A' },
+  smsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'stretch' },
+  smsInput: {
+    flex: 1,
+    height: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#D6DCE5',
+    backgroundColor: '#F8FAFD',
+    paddingHorizontal: 12,
+    ...font('sans', 600),
+    fontSize: 14.5,
+    color: C.ink,
+    textAlign: 'center',
+    letterSpacing: 3,
+  },
+  smsBtn: {
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    backgroundColor: '#1B8AD3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  smsBtnT: { ...font('sans', 700), fontSize: 13, lineHeight: 17, color: '#FFFFFF' },
+  smsResend: { ...font('sans', 600), fontSize: 12, lineHeight: 16, color: '#1B8AD3' },
 });
 
 export default VerifyStage;

@@ -2,9 +2,17 @@
 const esModules = [
   '(jest-)?react-native',
   '@react-native(-community)?',
-  'react-native-[a-z-]+',
+  '@react-native-async-storage',
+  '@react-native-clipboard',
+  '@react-native-documents',
+  '@react-native-firebase',
+  '@react-native-google-signin',
+  '@invertase',
+  '@notifee',
   '@react-navigation',
   '@shopify/react-native-skia',
+  'react-native-[a-z-]+',
+  'singular-react-native',
   'zustand',
 ].join('|');
 

@@ -3,6 +3,8 @@
 import { ARTICLES, GSC, MONL, MONS } from '../../../data';
 import type { ArticlesItem } from '../../../data';
 import { isoD, parseD } from '../../../env/clock';
+import { getLiveCurrentAffairs } from '../../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
 
 export type GsKey = 'gs1' | 'gs2' | 'gs3' | 'gs4';
 export const GS_KEYS: readonly GsKey[] = ['gs1', 'gs2', 'gs3', 'gs4'];
@@ -40,7 +42,10 @@ export const gsOf = (a: ArticlesItem): string[] => aTags(a).filter(t => /^gs\d$/
 const byId = (id: string): ArticlesItem => ARTICLES.find(a => a.id === id) as ArticlesItem;
 
 /** caPool(iso) L7179-L7184 */
-export function caPool(iso: string, today: Date): ArticlesItem[] {
+export function caPool(iso: string, today: Date, browseAll = false): ArticlesItem[] {
+  if (isLiveSession() && !isDemoHarnessMode()) {
+    return getLiveCurrentAffairs(browseAll ? undefined : iso);
+  }
   if (iso === isoD(today)) return ['c1', 'c2', 'c3', 'c4', 'a2', 'a4', 'a7', 'a6'].map(byId);
   const d = parseD(iso);
   const seed = d.getDate() + d.getMonth() * 31;

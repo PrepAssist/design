@@ -15,19 +15,38 @@
 //   .pq-nav    absolute bottom, row space-between gap 10, padding 12 14 (12 + --sab), rgba(255,255,255,.96) +
 //              blur(12px), border-top #EEF2F6
 // pqRedraw() rebuilds the page (p.el.innerHTML), so the page is keyed on S.pqRender.
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import type { ScrollViewInstance } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { act } from '../../actions';
 import { onPqExplanation } from '../../actions/practice';
-import { Backdrop, Icon } from '../../components';
+import { Backdrop, Btn, Icon } from '../../components';
 import { PQB } from '../../data';
+import { toast } from '../../navigation/nav';
 import type { ViewDef } from '../../navigation/routes';
-import { useStore } from '../../store';
+import {
+  fetchQuestionBankCount,
+  fetchQuestionBankItemById,
+  fetchQuestionBankPage,
+  fetchQuestionBankProgress,
+} from '../../services/quiz';
+import {
+  getActivePqbBank,
+  getLivePqbTotalCount,
+  isLivePqbExhausted,
+  isUsingLivePqb,
+  prependLivePqbQuestion,
+  setActivePqbBank,
+  setLivePqbProgress,
+  setLivePqbTotalCount,
+} from '../../services/quizHelpers';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { getS, setS, useStore } from '../../store';
 import type { PqbState } from '../../store/slices/practice';
 import { EASE, font, Txt, useInsets } from '../../theme';
-import { enIN, pqbOptClass, pqbProgress, pqbQuestion, pqbSubtitle } from './logic/pqb';
+import { enIN, filterUnsolvedPqb, pqbOptClass, pqbProgress, pqbQuestion, pqbSubtitle } from './logic/pqb';
+import { Spin } from './parts/Spin';
 
 const easeVar = Easing.bezier(EASE[0], EASE[1], EASE[2], EASE[3]);
 const L = 'ABCD';
@@ -116,6 +135,8 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
   const scroll = useRef<ScrollViewInstance>(null);
   const exY = useRef(0);
   const pending = useRef(0);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const [loading, setLoading] = useState(() => live && (!isUsingLivePqb() || Boolean(getS().pqbTargetQuestionId)));
   const tryScroll = (): void => {
     if (pending.current > Date.now() && exY.current > 0) scroll.current?.scrollTo({ y: exY.current, animated: true });
   };
@@ -128,7 +149,119 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tryScroll reads refs only
     [],
   );
-  const q = pqbQuestion(P, PQB);
+  useEffect(() => {
+    const uid = getCurrentUid();
+    const targetQId = getS().pqbTargetQuestionId;
+    if (!live || !uid) return;
+    if (isUsingLivePqb() && !targetQId) return;
+    let alive = true;
+    setLoading(true);
+    const lang = P.lang === 'hi' ? 'Hindi' : 'English';
+    (async () => {
+      try {
+        const [prog, totalCount] = await Promise.all([
+          fetchQuestionBankProgress(uid),
+          fetchQuestionBankCount(lang),
+        ]);
+        if (!alive) return;
+        setLivePqbProgress(prog);
+        setLivePqbTotalCount(totalCount);
+
+        const wasUsingLivePqb = isUsingLivePqb();
+        if (!wasUsingLivePqb) {
+          const page = await fetchQuestionBankPage({
+            language: lang,
+            pageSize: 15,
+            solvedIds: prog.solvedByQuestionId,
+            minUnsolved: 15,
+          });
+          if (!alive) return;
+          const unsolved = filterUnsolvedPqb(page.items, prog.solvedByQuestionId, 15);
+          setActivePqbBank(unsolved, page.nextCursor, false);
+        }
+
+        let jumpedToTarget = false;
+        if (targetQId) {
+          const targetItem = await fetchQuestionBankItemById(targetQId);
+          if (!alive) return;
+          if (targetItem) {
+            prependLivePqbQuestion(targetItem);
+            jumpedToTarget = true;
+          }
+          setS({ pqbTargetQuestionId: null });
+        }
+
+        const persistentSolvedCount = Object.keys(prog.solvedByQuestionId || {}).length;
+        setS(st => ({
+          pqb: {
+            ...st.pqb,
+            sel: !wasUsingLivePqb ? {} : st.pqb.sel,
+            done: persistentSolvedCount,
+            revision: prog.revisionCount || st.pqb.revision || 0,
+            i: jumpedToTarget ? 0 : !wasUsingLivePqb ? 0 : st.pqb.i,
+          },
+          pqRender: isUsingLivePqb() ? st.pqRender + 1 : st.pqRender,
+        }));
+      } catch {
+        // Non-fatal
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- initial hydration once per mount
+  }, []);
+  const liveReady = isUsingLivePqb();
+  const bank = live ? (liveReady ? getActivePqbBank() : []) : getActivePqbBank();
+  const liveTotal = live ? getLivePqbTotalCount() ?? bank.length : undefined;
+  const q = pqbQuestion(P, bank);
+  if (live && !q) {
+    return (
+      <View style={s.page}>
+        <View style={[s.top, { paddingTop: sat + 8 }]}>
+          <Pressable style={s.ib} onPress={() => act('back')} accessibilityLabel="Back" testID="pqb.back">
+            <Icon name="back" color={INK} />
+          </Pressable>
+          <View style={s.tt}>
+            <Txt style={s.ttB}>Prelims Question Bank</Txt>
+            <Txt style={s.ttS}>{loading ? 'Loading questions…' : 'Adaptive · 0 remaining'}</Txt>
+          </View>
+          <Pressable style={s.ib} onPress={() => act('pqHist')} accessibilityLabel="History" testID="pqb.hist">
+            <Icon name="history" color={INK} />
+          </Pressable>
+        </View>
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14, backgroundColor: '#F5F7FA' }}>
+          {loading ? (
+            <>
+              <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#6C5DD3', alignItems: 'center', justifyContent: 'center' }}>
+                <Spin />
+              </View>
+              <Txt style={s.ttB}>Loading UPSC Question Bank…</Txt>
+            </>
+          ) : (
+            <>
+              <Txt style={s.ttB}>No unsolved questions available</Txt>
+              <Txt style={[s.ttS, { textAlign: 'center' }]}>
+                You have completed all loaded questions in {P.lang === 'hi' ? 'Hindi' : 'English'} or none are available yet.
+              </Txt>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <Btn
+                  variant="ink"
+                  small
+                  label={P.lang === 'hi' ? 'Switch to EN' : 'Switch to हिं'}
+                  onPress={() => act(`pqLang:${P.lang === 'hi' ? 'en' : 'hi'}`)}
+                />
+                <Btn variant="line" small label="Reset progress" onPress={() => act('pqReset')} />
+              </View>
+            </>
+          )}
+        </View>
+      </View>
+    );
+  }
+  if (!q) return <View style={s.page} />;
   const H = P.lang === 'hi' && q.hi ? q.hi : null;
   const sel = P.sel[P.i];
   const ans = sel != null;
@@ -143,6 +276,7 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
     ok: { box: { backgroundColor: '#F0F9F2', boxShadow: '0px 0px 0px 2px #2F8A4A' }, c: '#2F8A4A' },
     bad: { box: { backgroundColor: '#FDF1F1', boxShadow: '0px 0px 0px 2px #D64545' }, c: '#D64545' },
   } as const;
+  const atEnd = live && isLivePqbExhausted() && P.i >= bank.length - 1;
   return (
     <View style={s.page}>
       <View style={[s.top, { paddingTop: sat + 8 }]}>
@@ -151,7 +285,9 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
         </Pressable>
         <View style={s.tt}>
           <Txt style={s.ttB}>Prelims Question Bank</Txt>
-          <Txt style={s.ttS}>{pqbSubtitle(P, PQB)}</Txt>
+          <Txt style={s.ttS}>
+            {`${pqbSubtitle(P, bank)}${(P.revision || 0) > 0 ? ` · Revision ${P.revision}` : ''}`}
+          </Txt>
         </View>
         <Pressable style={s.ib} onPress={() => act('pqHist')} accessibilityLabel="History" testID="pqb.hist">
           <Icon name="history" color={INK} />
@@ -171,7 +307,7 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
           ))}
         </View>
         <View style={s.prog}>
-          <View style={[s.progI, { width: `${pqbProgress(P.i)}%` }]} />
+          <View style={[s.progI, { width: `${pqbProgress(P.i, liveTotal, live)}%` }]} />
         </View>
         <Pressable style={s.reset} onPress={() => act('pqReset')} testID="pqb.reset">
           <Icon name="refresh" size={14} color="#C0392B" />
@@ -258,9 +394,20 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
           <Txt style={s.navT}>Back</Txt>
         </Pressable>
         <Txt style={s.navS}>
-          <Txt style={s.navSb}>{enIN(P.i + 1)}</Txt> of 8,790
+          <Txt style={s.navSb}>{enIN(P.i + 1)}</Txt> of{' '}
+          {live ? enIN(liveTotal || bank.length) : bank !== PQB && bank.length > PQB.length ? enIN(bank.length) : '8,790'}
         </Txt>
-        <Pressable style={[s.navB, s.navNx]} onPress={() => act('pqNav:1')} testID="pqb.next">
+        <Pressable
+          style={[s.navB, s.navNx, atEnd && { opacity: 0.5 }]}
+          onPress={() => {
+            if (atEnd) {
+              toast('You have reached the end of the question bank.', null);
+              return;
+            }
+            act('pqNav:1');
+          }}
+          testID="pqb.next"
+        >
           <Txt style={[s.navT, { color: '#FFFFFF' }]}>Next</Txt>
           <Icon name="arrow" size={17} color="#FFFFFF" />
         </Pressable>
@@ -271,8 +418,8 @@ function Page({ P }: { P: PqbState }): React.JSX.Element {
 
 function PqbScreen(): React.JSX.Element {
   const P = useStore(st => st.pqb);
-  const n = useStore(st => st.pqRender);
-  return <Page key={n} P={P} />;
+  useStore(st => st.pqRender);
+  return <Page P={P} />;
 }
 
 const view: ViewDef = {

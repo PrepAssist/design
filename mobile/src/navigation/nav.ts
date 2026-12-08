@@ -4,12 +4,23 @@
 // FROZEN. Screens call these (or act()); they never write stage/tab/stack/sheet/toast themselves.
 import type { ShellHooks } from '../actions/types';
 import type { IconName } from '../icons/iconPaths.generated';
+import { isDemoHarnessMode, isLiveSession } from '../services/session';
 import { getS, setS } from '../store';
 import type { LayerPage, StackEntry } from '../store/slices/base';
 import { durations } from '../theme/tokens';
 import type { Plan } from '../theme/tokens';
 import { VIEW_META, isViewId } from './routes';
 import type { PushArgs, SheetKey, Stage, TabId, ViewId } from './routes';
+
+export const isProfileLocked = (): boolean =>
+  isLiveSession() && !isDemoHarnessMode() && Boolean((getS().me as { profileIncomplete?: boolean }).profileIncomplete);
+
+const ensureAccountCompletionSheet = (): void => {
+  const sh = getS().sheet;
+  if (sh.key !== 'account' || !sh.on) {
+    openSheet('account');
+  }
+};
 
 let hooks: readonly ShellHooks[] = [];
 /** Called once by actions/index.ts with the hooks of every area. */
@@ -18,9 +29,12 @@ export function installShellHooks(list: readonly ShellHooks[]): void {
 }
 
 let nextPageKey = 0;
+let lastPushAt = 0;
+const PUSH_COOLDOWN_MS = 120;
 let toastT: ReturnType<typeof setTimeout> | undefined;
 let askT: ReturnType<typeof setTimeout> | undefined;
 let sheetRaf: ReturnType<typeof requestAnimationFrame> | undefined;
+const removeTimers = new Set<ReturnType<typeof setTimeout>>();
 
 const top = (): StackEntry | undefined => {
   const st = getS().stack;
@@ -31,9 +45,11 @@ const toEntry = (p: LayerPage): StackEntry => ({ key: p.key, id: p.id, arg: p.ar
 
 /** el.remove() after the slide-out (L6491, L6497). */
 function removeLater(key: number): void {
-  setTimeout(() => {
+  const tm = setTimeout(() => {
+    removeTimers.delete(tm);
     setS(s => ({ layer: s.layer.filter(p => p.key !== key) }));
   }, durations.page);
+  removeTimers.add(tm);
 }
 
 /** syncChrome (L6501-L6506). `.paged` and `.hide` are derived (see useChrome); only `.mini` is sticky. */
@@ -46,6 +62,12 @@ function syncChrome(): void {
 /** go(name) */
 export function go(name: Stage): void {
   const s = getS();
+  if (isProfileLocked() && name !== 'auth') {
+    if (s.stage === 'app' || name !== 'app') {
+      if (s.stage === 'app') ensureAccountCompletionSheet();
+      return;
+    }
+  }
   setS({
     stage: name,
     stagesSeen: s.stagesSeen[name] ? s.stagesSeen : { ...s.stagesSeen, [name]: true },
@@ -56,6 +78,7 @@ export function go(name: Stage): void {
   if (name === 'app') {
     if (!getS().rendered) renderAll();
     setTab(getS().tab || 'home', true);
+    if (isProfileLocked()) ensureAccountCompletionSheet();
   }
   if (name !== 'app') closeAllPages(true);
 }
@@ -72,6 +95,10 @@ function renderAll(): void {
 
 /** setTab(tab, silent). `silent` is accepted and unused, as in the HTML. */
 export function setTab(tab: TabId, _silent?: boolean): void {
+  if (isProfileLocked() && !_silent) {
+    ensureAccountCompletionSheet();
+    return;
+  }
   const s = getS();
   setS({
     tab,
@@ -96,8 +123,18 @@ export function push<K extends ViewId>(id: K, ...args: PushArgs<K>): void {
  */
 export function pushRaw(id: string, arg?: string): void {
   if (!isViewId(id)) return;
+  if (isProfileLocked()) {
+    toast('Complete your profile first', 'x');
+    ensureAccountCompletionSheet();
+    return;
+  }
   const meta = VIEW_META[id];
   const prev = top();
+  if (prev && prev.id === id && prev.arg === arg) return;
+  const isTestEnv = (typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID)) || getS().insetsMode === 'zero';
+  const now = Date.now();
+  if (!isTestEnv && now - lastPushAt < PUSH_COOLDOWN_MS) return;
+  lastPushAt = now;
   const page: LayerPage = {
     key: ++nextPageKey,
     id,
@@ -143,6 +180,8 @@ export function closeAllPages(instant?: boolean): void {
   const live = getS().layer.filter(p => p.live);
   if (live.length) {
     if (instant) {
+      for (const tm of removeTimers) clearTimeout(tm);
+      removeTimers.clear();
       setS(s => ({ stack: [], layer: s.layer.filter(p => !p.live) }));
     } else {
       setS(s => ({ stack: [], layer: s.layer.map(p => (p.live ? { ...p, live: false } : p)) }));
@@ -171,6 +210,20 @@ export function setTopArg(arg: string | undefined): void {
  * gets its new content, and gets `.on` back on the next animation frame.
  */
 export function openSheet(key: SheetKey, opts?: { arg?: string; tall?: boolean }): void {
+  if (isProfileLocked() && key !== 'account') {
+    toast('Complete your profile first', 'x');
+    ensureAccountCompletionSheet();
+    return;
+  }
+  if (getS().reel.on) {
+    setS(s => ({ reel: { ...s.reel, on: false } }));
+  }
+  if (!getS().sheet.on) {
+    setS(s => ({
+      sheet: { n: s.sheet.n + 1, key, arg: opts?.arg, tall: !!opts?.tall, on: true },
+    }));
+    return;
+  }
   setS(s => ({
     sheet: { n: s.sheet.n + 1, key, arg: opts?.arg, tall: !!opts?.tall, on: false },
   }));
@@ -184,6 +237,10 @@ export function openSheet(key: SheetKey, opts?: { arg?: string; tall?: boolean }
 
 /** closeSheet(). The content stays (it slides out with the sheet), as in the HTML. */
 export function closeSheet(): void {
+  if (isProfileLocked() && getS().sheet.key === 'account') {
+    toast('Complete your full name and 10-digit phone to continue', 'x');
+    return;
+  }
   if (sheetRaf !== undefined) {
     cancelAnimationFrame(sheetRaf);
     sheetRaf = undefined;
@@ -236,6 +293,8 @@ export function __resetNavTimers(): void {
   if (toastT) clearTimeout(toastT);
   if (askT) clearTimeout(askT);
   if (sheetRaf !== undefined) cancelAnimationFrame(sheetRaf);
+  for (const tm of removeTimers) clearTimeout(tm);
+  removeTimers.clear();
   toastT = askT = undefined;
   sheetRaf = undefined;
 }

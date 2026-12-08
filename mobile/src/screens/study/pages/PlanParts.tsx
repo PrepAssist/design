@@ -16,7 +16,7 @@
 //            .bars row, gap 3, margin-top 10, 5px high: round(days/3) bars, flex 1, radius 2, --c, opacity .85
 import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, cancelAnimation, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withTiming } from 'react-native-reanimated';
 import { INLINE_planResult_L7052 } from '../../../data';
 import { easeVar } from '../../../shell/anim';
 import { cssColor, font, palettes, Txt, useTheme } from '../../../theme';
@@ -70,6 +70,7 @@ export function Spin(): React.JSX.Element {
   const r = useSharedValue(0);
   useEffect(() => {
     r.value = withRepeat(withTiming(360, { duration: 800, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(r);
   }, [r]);
   const a = useAnimatedStyle(() => ({ transform: [{ rotate: `${r.value}deg` }] }));
   return <Animated.View style={[styles.spin, a]} />;

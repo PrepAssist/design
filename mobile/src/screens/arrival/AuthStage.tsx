@@ -12,16 +12,15 @@
 //     into the hidden meter, so it is not ported.
 //   startCountdown / passTilt: their elements (#cdD…, #passStage) are not in the final markup.
 //   `.alt2 > span` ("or continue with") is display:none (L1166).
-import React, { useEffect, useRef } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import type { TextInputInstance } from 'react-native';
+import React, { useCallback, useEffect, useRef } from 'react';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import type { KeyboardEvent, ScrollViewInstance, TextInputInstance } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
-  withRepeat,
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
@@ -34,6 +33,13 @@ import type { AuthFieldId } from '../../store/slices/arrival';
 import { font, palettes, useInsets } from '../../theme';
 import { Txt } from '../../theme/Txt';
 import { AuthBg } from './AuthBg';
+import {
+  checkSignupIdentifierAvailability,
+  detectIdentifierType,
+  isValidIndianMobile,
+  resendLoginOtp,
+  resetPhoneLogin,
+} from './flow';
 import { Ul } from './Ul';
 
 const C = palettes.free;
@@ -78,32 +84,16 @@ function FormIn({ children, style }: { children: React.ReactNode; style?: object
   return <Animated.View style={[style, a]}>{children}</Animated.View>;
 }
 
-/** .pl-days i{animation:live 1.6s infinite} (L661, L975): ring 0 -> 7px at 70 %, alpha .6 -> 0, `ease` per segment. */
-const EASE = Easing.bezier(0.25, 0.1, 0.25, 1);
+/** .pl-days i: 6 px dot with static soft halo ring. */
 function LiveDot(): React.JSX.Element {
-  const t = useSharedValue(0);
-  useEffect(() => {
-    t.value = withRepeat(
-      withSequence(withTiming(1, { duration: 1120, easing: EASE }), withTiming(2, { duration: 480, easing: EASE })),
-      -1,
-    );
-  }, [t]);
-  const ring = useAnimatedStyle(() => {
-    const k = t.value <= 1 ? t.value : 0;
-    const s = t.value <= 1 ? 7 * k : 0;
-    const a = t.value <= 1 ? Math.max(0, 0.6 * (1 - k)) : 0;
-    return {
-      top: -s,
-      left: -s,
-      right: -s,
-      bottom: -s,
-      borderRadius: 3 + s,
-      backgroundColor: `rgba(245, 160, 31, ${a.toFixed(3)})`,
-    };
-  });
   return (
     <View style={styles.dot}>
-      <Animated.View style={[styles.dotRing, ring]} />
+      <View
+        style={[
+          styles.dotRing,
+          { top: -3, left: -3, right: -3, bottom: -3, borderRadius: 6, backgroundColor: 'rgba(245, 160, 31, 0.25)' },
+        ]}
+      />
       <View style={styles.dotCore} />
     </View>
   );
@@ -134,9 +124,9 @@ function SignedUnderline(): React.JSX.Element {
 
 // ---------------------------------------------------------------- pieces
 
-function GoogleMark(): React.JSX.Element {
+function GoogleMark({ size = 16 }: { size?: number }): React.JSX.Element {
   return (
-    <Svg width={16} height={16} viewBox="0 0 48 48">
+    <Svg width={size} height={size} viewBox="0 0 48 48">
       <Path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
       <Path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
       <Path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
@@ -145,33 +135,56 @@ function GoogleMark(): React.JSX.Element {
   );
 }
 
-function AppleMark(): React.JSX.Element {
+function AppleMark({ color = '#FFFFFF', size = 18 }: { color?: string; size?: number }): React.JSX.Element {
   return (
-    <Svg width={15} height={15} viewBox="0 0 24 24" fill="#111">
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
       <Path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9-.1 0-2.7-1-2.7-4.1zM13.9 5c.7-.9 1.2-2 1.1-3.2-1 0-2.3.7-3 1.6-.7.8-1.3 2-1.1 3.1 1.1.1 2.3-.6 3-1.5z" />
     </Svg>
   );
 }
 
-/** .pl-foot (L5010-L5013) */
+/** .pl-foot (L5010-L5013): App Store 4.8 / HIG compliant (Apple >=140x48pt + Google 48x48 icon-only on iOS). */
 function Foot({ up, sab }: { up: boolean; sab: number }): React.JSX.Element {
+  const isIos = Platform.OS === 'ios';
+  const appleLabel = up ? 'Sign up with Apple' : 'Sign in with Apple';
   return (
     <View style={[up ? styles.footUp : styles.foot, up && { paddingBottom: 18 + sab }]}>
       <View style={[styles.alt2, up && styles.alt2Up]}>
-        <Ul
-          onPress={() => act('social:Google')}
-          before={<GoogleMark />}
-          label="Google"
-          textStyle={styles.socU}
-          testID="auth.social.google"
-        />
-        <Ul
-          onPress={() => act('social:Apple')}
-          before={<AppleMark />}
-          label="Apple"
-          textStyle={styles.socU}
-          testID="auth.social.apple"
-        />
+        {isIos ? (
+          <>
+            <Pressable
+              onPress={() => act('social:Apple')}
+              style={[styles.socBtn, styles.socApple]}
+              accessibilityRole="button"
+              accessibilityLabel={appleLabel}
+              testID="auth.social.apple">
+              <AppleMark color="#FFFFFF" size={18} />
+              <Txt style={styles.socAppleT} numberOfLines={1}>
+                {appleLabel}
+              </Txt>
+            </Pressable>
+            <Pressable
+              onPress={() => act('social:Google')}
+              style={[styles.socBtn, styles.socGoogleIos]}
+              accessibilityRole="button"
+              accessibilityLabel="Continue with Google"
+              testID="auth.social.google">
+              <GoogleMark size={20} />
+            </Pressable>
+          </>
+        ) : (
+          <Pressable
+            onPress={() => act('social:Google')}
+            style={[styles.socBtn, styles.socGoogle]}
+            accessibilityRole="button"
+            accessibilityLabel="Continue with Google"
+            testID="auth.social.google">
+            <GoogleMark size={16} />
+            <Txt style={styles.socGoogleT} numberOfLines={1}>
+              Continue with Google
+            </Txt>
+          </Pressable>
+        )}
       </View>
       <Txt style={[styles.fine, up && styles.fineUp]}>
         By continuing you agree to PrepAssist’s{' '}
@@ -198,6 +211,8 @@ function AuthField({
   placeholder,
   inputRef,
   keyboardType,
+  onFocus,
+  onBlur,
 }: {
   id: AuthFieldId;
   label: string;
@@ -206,23 +221,45 @@ function AuthField({
   prefix?: string;
   placeholder?: string;
   inputRef?: React.Ref<TextInputInstance>;
-  keyboardType?: 'email-address' | 'phone-pad';
+  keyboardType?: 'email-address' | 'phone-pad' | 'number-pad';
+  onFocus?: () => void;
+  onBlur?: () => void;
 }): React.JSX.Element {
   const value = useStore(s => s.authF[id]);
   const err = useStore(s => s.authErr.includes(id));
+  const sanitize = (raw: string): string => {
+    if (id === 'upPhone') return raw.replace(/\D/g, '').slice(0, 10);
+    if (id === 'inOtp') return raw.replace(/\D/g, '').slice(0, 6);
+    return raw;
+  };
   return (
     <Field
       // Field spreads its other props onto the TextInput; in React 19 `ref` is such a prop.
       {...(inputRef ? ({ ref: inputRef } as object) : null)}
       label={label}
       value={value}
-      onChangeText={v => setS(s => ({ authF: { ...s.authF, [id]: v } }))}
+      onChangeText={v => {
+        const nextVal = sanitize(v);
+        setS(s => ({
+          authF: { ...s.authF, [id]: nextVal },
+          authErr: s.authErr.includes(id) ? s.authErr.filter(e => e !== id) : s.authErr,
+          ...(id === 'inEmail' && s.loginPhoneStep === 'otp'
+            ? { loginPhoneStep: 'input' as const, loginVerificationId: '' }
+            : null),
+        }));
+        if (id === 'upPhone' && nextVal.length === 10 && isValidIndianMobile(nextVal)) {
+          checkSignupIdentifierAvailability('upPhone', nextVal).catch(() => {});
+        }
+      }}
+      onFocus={onFocus}
+      onBlur={onBlur}
       error={err}
       secureTextEntry={secure}
       prefix={prefix}
       placeholder={placeholder}
       keyboardType={keyboardType}
-      autoCapitalize={keyboardType === 'email-address' || secure ? 'none' : undefined}
+      maxLength={id === 'upPhone' ? 10 : id === 'inOtp' ? 6 : undefined}
+      autoCapitalize={keyboardType === 'email-address' || id === 'inEmail' || secure ? 'none' : undefined}
       radius={14}
       focusColor="#1B8AD3"
       focusRingWidth={3}
@@ -246,16 +283,101 @@ function AuthStage(): React.JSX.Element {
   const formIn = useStore(s => s.authFormIn);
   const signing = useStore(s => s.authSigning);
   const focusN = useStore(s => s.authFocus);
+  const inEmailVal = useStore(s => s.authF.inEmail);
+  const loginPhoneStep = useStore(s => s.loginPhoneStep);
+  const isPhoneLogin = detectIdentifierType(inEmailVal) === 'phone';
   const nameRef = useRef<TextInputInstance>(null);
+  const inScrollRef = useRef<ScrollViewInstance>(null);
+  const upScrollRef = useRef<ScrollViewInstance>(null);
+  const letterY = useRef(0);
+  const upFormY = useRef(0);
+  const upFieldY = useRef<Partial<Record<AuthFieldId, number>>>({});
+  const focusedUpId = useRef<AuthFieldId | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const kbH = useSharedValue(0);
+  const kbSpacerStyle = useAnimatedStyle(() => ({ height: kbH.value }));
   const wiggle = usePenWiggle(signing);
+
+  const scrollInToCard = useCallback(() => {
+    const targetY = Math.max(0, letterY.current - sat - 12);
+    inScrollRef.current?.scrollTo({ y: targetY, animated: true });
+  }, [sat]);
+
+  const scrollUpToField = useCallback(
+    (id: AuthFieldId | null) => {
+      if (!id) return;
+      const fy = upFieldY.current[id];
+      if (fy == null) return;
+      const targetY = Math.max(0, upFormY.current + fy - sat - 28);
+      upScrollRef.current?.scrollTo({ y: targetY, animated: true });
+    },
+    [sat],
+  );
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e: KeyboardEvent) => {
+      const h = e.endCoordinates.height;
+      kbH.value = h;
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = setTimeout(() => {
+        if (getS().authMode === 'up') {
+          scrollUpToField(focusedUpId.current);
+        } else {
+          scrollInToCard();
+        }
+      }, 100);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, (e: KeyboardEvent) => {
+      const dur = Platform.OS === 'ios' ? Math.max(200, e.duration || 240) : 240;
+      kbH.value = withTiming(0, { duration: dur, easing: Easing.out(Easing.cubic) });
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+      if (getS().authMode !== 'up') {
+        inScrollRef.current?.scrollTo({ y: 0, animated: true });
+      }
+      focusedUpId.current = null;
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
+  }, [kbH, scrollInToCard, scrollUpToField]);
+
+  // Reset keyboard spacer when switching between Sign in and Create account
+  useEffect(() => {
+    if (!up) focusedUpId.current = null;
+  }, [up]);
 
   // authTab('up'): setTimeout(() => $('#upName').focus({ preventScroll: true }), 400)
   useEffect(() => {
     if (focusN && getS().authMode === 'up') nameRef.current?.focus();
   }, [focusN]);
 
+  const onUpFocus = useCallback(
+    (id: AuthFieldId) => {
+      focusedUpId.current = id;
+      if (kbH.value > 0) scrollUpToField(id);
+    },
+    [kbH, scrollUpToField],
+  );
+
+  const onInFocus = useCallback(() => {
+    if (kbH.value > 0) scrollInToCard();
+  }, [kbH, scrollInToCard]);
+
   const inBody = (
-    <View style={[styles.wrap, { paddingTop: sat + 10, paddingBottom: sab + 12 }]}>
+    <ScrollView
+      ref={inScrollRef}
+      style={styles.fill}
+      contentContainerStyle={[styles.wrap, { paddingTop: sat + 10, paddingBottom: sab + 12 }]}
+      showsVerticalScrollIndicator={false}
+      keyboardDismissMode="interactive"
+      keyboardShouldPersistTaps="handled">
       <View style={styles.halo} />
       <View style={styles.top}>
         <View style={styles.logo}>
@@ -280,7 +402,11 @@ function AuthStage(): React.JSX.Element {
         <LiveDot />
         <Txt style={styles.daysT}>Your preparation, one desk</Txt>
       </View>
-      <View style={styles.letter}>
+      <View
+        style={styles.letter}
+        onLayout={e => {
+          letterY.current = e.nativeEvent.layout.y;
+        }}>
         <Txt style={styles.ltK}>Aspirant’s register · CSE 2027</Txt>
         <Txt style={[styles.ltT, styles.ltTIn]}>Welcome back</Txt>
         <View style={styles.seg}>
@@ -293,26 +419,60 @@ function AuthStage(): React.JSX.Element {
           </Pressable>
         </View>
         <FormIn key={`${shown}.${formIn}`} style={styles.formIn}>
-          <AuthField id="inEmail" label="Email" up={false} keyboardType="email-address" />
-          <AuthField id="inPw" label="Password" secure up={false} />
-          <View style={styles.flRow}>
-            <Ul label="Forgot password?" textStyle={styles.fg} onPress={() => act('forgot')} testID="auth.forgot" />
-          </View>
+          <AuthField
+            id="inEmail"
+            label="Email or Mobile"
+            up={false}
+            onFocus={onInFocus}
+          />
+          {isPhoneLogin ? (
+            loginPhoneStep === 'otp' ? (
+              <>
+                <AuthField
+                  id="inOtp"
+                  label="SMS OTP"
+                  up={false}
+                  keyboardType="number-pad"
+                  onFocus={onInFocus}
+                />
+                <View style={styles.flRowSplit}>
+                  <Ul label="Change number" textStyle={styles.fg} onPress={resetPhoneLogin} testID="auth.phoneReset" />
+                  <Ul label="Resend OTP" textStyle={styles.fg} onPress={() => { resendLoginOtp().catch(() => {}); }} testID="auth.phoneResend" />
+                </View>
+              </>
+            ) : (
+              <View style={styles.flRow}>
+                <Txt style={styles.phoneHint}>Verified via Trusted Device or SMS OTP</Txt>
+              </View>
+            )
+          ) : (
+            <>
+              <AuthField id="inPw" label="Password" secure up={false} onFocus={onInFocus} />
+              <View style={styles.flRow}>
+                <Ul label="Forgot password?" textStyle={styles.fg} onPress={() => act('forgot')} testID="auth.forgot" />
+              </View>
+            </>
+          )}
         </FormIn>
       </View>
       <Animated.View style={[styles.penRow, wiggle]}>
-        <PenCTA label="Sign in" onPress={() => act('signin')} testID="auth.signin" />
+        <PenCTA
+          label={isPhoneLogin ? (loginPhoneStep === 'otp' ? 'Verify & Sign in' : 'Continue with OTP') : 'Sign in'}
+          onPress={() => act('signin')}
+          testID="auth.signin"
+        />
       </Animated.View>
       <Foot up={false} sab={sab} />
-    </View>
+      <Animated.View style={kbSpacerStyle} />
+    </ScrollView>
   );
 
   const upBody = (
     <ScrollView
+      ref={upScrollRef}
       style={styles.fill}
       contentContainerStyle={[styles.wrapUp, { paddingTop: sat + 4 }]}
       showsVerticalScrollIndicator={false}
-      automaticallyAdjustKeyboardInsets
       keyboardDismissMode="interactive"
       keyboardShouldPersistTaps="handled">
       <View style={styles.letterUp}>
@@ -330,22 +490,73 @@ function AuthStage(): React.JSX.Element {
         </View>
         <Txt style={[styles.ltK, styles.ltKUp]}>Aspirant’s register · CSE 2027</Txt>
         <Txt style={[styles.ltT, styles.ltTUp]}>Create your account</Txt>
-        <FormIn key={`${shown}.${formIn}`} style={styles.formUp}>
-          <AuthField id="upName" label="Full name" up inputRef={nameRef} />
-          <AuthField id="upPhone" label="Phone number" prefix="+91" placeholder="Phone number" up keyboardType="phone-pad" />
-          <AuthField id="upEmail" label="Email" up keyboardType="email-address" />
-          <AuthField id="upPw" label="Password" secure up />
-          <AuthField id="upPw2" label="Confirm password" secure up />
-          <View style={styles.upAlt}>
-            <Txt style={styles.upAltT}>Already registered? </Txt>
-            <Ul label="Sign in" textStyle={styles.upAltA} onPress={() => act('authTab:in')} testID="auth.upAlt" />
-          </View>
-          <Animated.View style={[styles.btnUp, wiggle]}>
-            <PenCTA label="Create account" onPress={() => act('signup')} testID="auth.signup" />
-          </Animated.View>
-        </FormIn>
+        <View
+          onLayout={e => {
+            upFormY.current = e.nativeEvent.layout.y;
+          }}>
+          <FormIn key={`${shown}.${formIn}`} style={styles.formUp}>
+            <View
+              onLayout={e => {
+                upFieldY.current.upName = e.nativeEvent.layout.y;
+              }}>
+              <AuthField id="upName" label="Full name" up inputRef={nameRef} onFocus={() => onUpFocus('upName')} />
+            </View>
+            <View
+              onLayout={e => {
+                upFieldY.current.upPhone = e.nativeEvent.layout.y;
+              }}>
+              <AuthField
+                id="upPhone"
+                label="Phone number"
+                prefix="+91"
+                placeholder="Phone number"
+                up
+                keyboardType="phone-pad"
+                onFocus={() => onUpFocus('upPhone')}
+                onBlur={() => {
+                  checkSignupIdentifierAvailability('upPhone').catch(() => {});
+                }}
+              />
+            </View>
+            <View
+              onLayout={e => {
+                upFieldY.current.upEmail = e.nativeEvent.layout.y;
+              }}>
+              <AuthField
+                id="upEmail"
+                label="Email"
+                up
+                keyboardType="email-address"
+                onFocus={() => onUpFocus('upEmail')}
+                onBlur={() => {
+                  checkSignupIdentifierAvailability('upEmail').catch(() => {});
+                }}
+              />
+            </View>
+            <View
+              onLayout={e => {
+                upFieldY.current.upPw = e.nativeEvent.layout.y;
+              }}>
+              <AuthField id="upPw" label="Password" secure up onFocus={() => onUpFocus('upPw')} />
+            </View>
+            <View
+              onLayout={e => {
+                upFieldY.current.upPw2 = e.nativeEvent.layout.y;
+              }}>
+              <AuthField id="upPw2" label="Confirm password" secure up onFocus={() => onUpFocus('upPw2')} />
+            </View>
+            <View style={styles.upAlt}>
+              <Txt style={styles.upAltT}>Already registered? </Txt>
+              <Ul label="Sign in" textStyle={styles.upAltA} onPress={() => act('authTab:in')} testID="auth.upAlt" />
+            </View>
+            <Animated.View style={[styles.btnUp, wiggle]}>
+              <PenCTA label="Create account" onPress={() => act('signup')} testID="auth.signup" />
+            </Animated.View>
+          </FormIn>
+        </View>
       </View>
       <Foot up sab={sab} />
+      <Animated.View style={kbSpacerStyle} />
     </ScrollView>
   );
 
@@ -363,7 +574,7 @@ const styles = StyleSheet.create({
   stage: { flex: 1, backgroundColor: '#F4F7FB', overflow: 'hidden' },
   stageUp: { backgroundColor: '#fff' },
   // .pl-wrap: column, padding 10 22 12 (sat / sab added by the CSS: zero in the reference)
-  wrap: { flex: 1, paddingTop: 10, paddingHorizontal: 22, paddingBottom: 12 },
+  wrap: { flexGrow: 1, paddingTop: 10, paddingHorizontal: 22, paddingBottom: 12 },
   // #s-auth.up .pl-wrap: padding 4 22 0, overflow-y auto
   wrapUp: { flexGrow: 1, paddingTop: 4, paddingHorizontal: 22 },
   // .pl-halo{height:0;flex:none;margin-top:auto}
@@ -476,6 +687,8 @@ const styles = StyleSheet.create({
   inputUp: { color: LETTER_INK, paddingTop: 18 },
   // .fl-row: flex-end, margin-bottom 4
   flRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 4 },
+  flRowSplit: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  phoneHint: { ...font('sans', 500), fontSize: 11.5, lineHeight: 16, color: C.muted },
   // a.ul.fg: Inter 600 12.5px / 18.125px, --ink-2
   fg: { ...font('sans', 600), fontSize: 12.5, lineHeight: 18.125, color: C.ink2 },
   // .pen-row{margin-top:18px}
@@ -484,11 +697,45 @@ const styles = StyleSheet.create({
   foot: { paddingTop: 12 },
   // #s-auth.up .pl-foot: padding 16 0 18
   footUp: { paddingTop: 16, paddingBottom: 18 },
-  // .alt2: row centred, gap 14 (18 in .up)
-  alt2: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 14 },
-  alt2Up: { gap: 18 },
-  // .soc u: Inter 600 13.5px / 19.575px, --ink
-  socU: { ...font('sans', 600), fontSize: 13.5, lineHeight: 19.575, color: C.ink },
+  // .alt2: row centred, gap 10
+  alt2: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10 },
+  alt2Up: { gap: 10 },
+  socBtn: {
+    height: 44,
+    minHeight: 44,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+  },
+  socGoogle: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E3E7ED',
+    minWidth: 200,
+  },
+  socGoogleIos: {
+    width: 48,
+    height: 48,
+    minHeight: 48,
+    paddingHorizontal: 0,
+    gap: 0,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E3E7ED',
+  },
+  socApple: {
+    flex: 1,
+    height: 48,
+    minHeight: 48,
+    minWidth: 140,
+    paddingHorizontal: 16,
+    backgroundColor: '#000000',
+  },
+  socGoogleT: { ...font('sans', 600), fontSize: 13.5, lineHeight: 18, color: C.ink },
+  socAppleT: { fontSize: 17, lineHeight: 22, fontWeight: '600', letterSpacing: -0.2, color: '#FFFFFF' },
   // .au-fine: margin-top 8 (14 and opacity .8 in .up), Inter 400 10.5px / 15.75px, centred, --muted
   fine: { marginTop: 8, fontSize: 10.5, lineHeight: 15.75, color: C.muted, textAlign: 'center' },
   fineUp: { marginTop: 14, opacity: 0.8 },

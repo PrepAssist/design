@@ -2,6 +2,17 @@
 // Pure logic of the Menu tab.
 import { ANSWERBANK, MT, NOTES, NOTESYS, SYL } from '../../../data';
 import type { DocsItem } from '../../../data';
+import { isoD, today } from '../../../env/clock';
+import {
+  computeLiveSyllabusStats,
+  getLiveCloudNotesMap,
+  getLiveCurrentAffairs,
+  getLiveMainsQuestions,
+  getLiveNotesSystem,
+} from '../../../services/bootstrap';
+import { getCloudNoteWeight } from '../../../services/cloud_notes';
+import { CREDIT_COSTS } from '../../../services/credits';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
 
 /** mAct(id) L7684 */
 export const mAct = (id: string): string => MT[id].act || 'push:' + id;
@@ -22,31 +33,57 @@ export interface MStatInput {
   savedLinks: number;
   docs: readonly DocsItem[];
   maps: number;
+  xsc?: number;
+  nt?: Readonly<Record<string, readonly unknown[]>>;
+  liveMode?: boolean;
 }
 
 /** mStat(id) L7688-L7696 */
 export function mStat(id: string, x: MStatInput): string {
+  const live = x.liveMode ?? (isLiveSession() && !isDemoHarnessMode());
   const all = SYL.flatMap(g => g.t.map(([n]) => x.sylDone[n] || 0));
+  const liveCloudMB = live
+    ? Object.values(getLiveCloudNotesMap() || {}).reduce(
+        (sum, n) => sum + getCloudNoteWeight(n),
+        0,
+      ) /
+      (1024 * 1024)
+    : vaultMB(x.docs);
+  const trackerCount = live
+    ? Object.values(x.nt || {}).reduce(
+        (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+        0,
+      )
+    : NOTES.length;
+  const sylPct = live
+    ? computeLiveSyllabusStats(x.sylDone).overallPct
+    : Math.round((all.filter(a => a).length / all.length) * 100);
+
   const map: Record<string, string> = {
     pqb: `${x.pqbDone} solved`,
     testquiz: `${x.tqLib} in library`,
-    answerbank: `${ANSWERBANK.length} questions`,
-    mains: '20 credits',
-    current: `${TODAY_POOL.length} today`,
-    notesys: `${NOTESYS.length} compendiums`,
-    syllabus: `${Math.round((all.filter(a => a).length / all.length) * 100)}% started`,
+    answerbank: `${live ? getLiveMainsQuestions().length : ANSWERBANK.length} questions`,
+    mains: live ? `${CREDIT_COSTS.mains} credits` : '20 credits',
+    current: `${live ? getLiveCurrentAffairs(isoD(today())).length : TODAY_POOL.length} today`,
+    notesys: `${live ? getLiveNotesSystem().length : NOTESYS.length} compendiums`,
+    syllabus: `${sylPct}% started`,
     saved: `${x.saved + x.savedLinks} saved`,
     upload: 'PDF · DOCX · JPG',
-    cloud: `${vaultMB(x.docs).toFixed(1)} MB used`,
-    tracker: `${NOTES.length} notes`,
-    querydb: '4 credits',
+    cloud: `${liveCloudMB.toFixed(1)} MB used`,
+    tracker: `${trackerCount} notes`,
+    querydb: `${CREDIT_COSTS.queryDb} credits`,
     mindmaps: `${x.maps} saved`,
+    xrayhome: `${x.xsc ?? 0} ${(x.xsc ?? 0) === 1 ? 'scan' : 'scans'}`,
   };
   return map[id];
 }
 
-/** The search of menuBody L7717-L7718: ids whose name + description contain the query. */
+/** The search of menuBody L7717-L7718: ids whose name + description contain the query (ignoring hyphens). */
 export function menuHits(q: string): string[] {
   const s = q.trim().toLowerCase();
-  return Object.keys(MT).filter(id => (MT[id].n + ' ' + MT[id].d).toLowerCase().includes(s));
+  const sNorm = s.replace(/-/g, '');
+  return Object.keys(MT).filter(id => {
+    const hay = (MT[id].n + ' ' + MT[id].d).toLowerCase();
+    return hay.includes(s) || hay.replace(/-/g, '').includes(sNorm);
+  });
 }

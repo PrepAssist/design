@@ -20,11 +20,19 @@ import { Backdrop, Btn, Eyebrow, Icon } from '../../components';
 import { QUIZ } from '../../data';
 import { nowMs } from '../../env/clock';
 import type { ViewDef } from '../../navigation/routes';
-import { useStore } from '../../store';
+import {
+  getActiveQuizMeta,
+  getActiveQuizQuestions,
+  mapDirectQuestionToQuizItem,
+  setActiveQuizQuestions,
+} from '../../services/quizHelpers';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { setS, useStore } from '../../store';
 import { EASE, font, palettes, Txt, useInsets, useTheme } from '../../theme';
 import { barClass, dotClass, fmtT, optState, quizResults } from './logic/quiz';
 import type { QuizState } from './logic/quiz';
 import { Why } from './parts/Why';
+import { saveAndExitQuiz } from '../../actions/practice';
 
 const C = palettes.free;
 const L = 'ABCD';
@@ -115,15 +123,20 @@ const s = StyleSheet.create({
   cellL: { borderLeftWidth: 1, borderLeftColor: C.rule },
   cellB: { ...font('serif', 500), fontSize: 22, lineHeight: 31.9, textAlign: 'center', alignSelf: 'stretch' },
   cellS: { fontSize: 11.5, lineHeight: 22.475, color: C.muted, textAlign: 'center' },
-  dots: { flexDirection: 'row', gap: 6, marginVertical: 14 },
-  dot: { flex: 1, aspectRatio: 1, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
+  dots: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 14 },
+  dot: { width: 28, height: 28, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   dotT: { ...font('sans', 700), fontSize: 11.5, lineHeight: 16.675, color: '#FFFFFF' },
   btns: { gap: 10 },
 });
 
-/** #qzTime: fmtT(Date.now() - Q.t0), rewritten once a second by S.quiz.timer. */
+/** #qzTime: fmtT(Date.now() - Q.t0), rewritten once a second by S.quiz.timer (plus local fallback for AI quizzes). */
 function QzTime({ t0 }: { t0: number }): React.JSX.Element {
   useStore(st => st.quizTick);
+  const [, setLocalTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setLocalTick(v => v + 1), 1000);
+    return () => clearInterval(id);
+  }, [t0]);
   return <Txt style={s.timeTxt}>{fmtT(nowMs() - t0)}</Txt>;
 }
 
@@ -141,20 +154,34 @@ function Feedback({ children, onLayout }: { children: React.ReactNode; onLayout:
   );
 }
 
-function Top({ Q, results }: { Q: QuizState; results?: string }): React.JSX.Element {
+function Top({
+  Q,
+  results,
+  onClosePress,
+}: {
+  Q: QuizState;
+  results?: string;
+  onClosePress?: () => void;
+}): React.JSX.Element {
   const { sat } = useInsets();
+  const items = getActiveQuizQuestions();
   return (
     <View style={[s.top, { paddingTop: Math.max(12, sat) }]}>
       <Backdrop px={10} tint="rgba(255, 255, 255, 0.95)" />
       <View style={s.row}>
-        <Pressable style={s.x} onPress={() => act('quizClose')} accessibilityLabel={results !== undefined ? 'Close' : 'Close quiz'} testID="quiz.close">
+        <Pressable
+          style={s.x}
+          onPress={onClosePress || (() => act('quizClose'))}
+          accessibilityLabel={results !== undefined ? 'Close' : 'Close quiz'}
+          testID="quiz.close"
+        >
           <Icon name="close" color={C.ink2} />
         </Pressable>
         {results !== undefined ? (
           <Txt style={s.n}>Results</Txt>
         ) : (
           <Txt style={s.n}>
-            Question {Q.i + 1} <Txt style={s.nSpan}>of {QUIZ.length}</Txt>
+            Question {Q.i + 1} <Txt style={s.nSpan}>of {items.length}</Txt>
           </Txt>
         )}
         <View style={s.time}>
@@ -167,25 +194,27 @@ function Top({ Q, results }: { Q: QuizState; results?: string }): React.JSX.Elem
   );
 }
 
-function Bar({ Q }: { Q: QuizState }): React.JSX.Element {
+const Bar = React.memo(function Bar({ Q }: { Q: QuizState }): React.JSX.Element {
   const t = useTheme();
+  const items = getActiveQuizQuestions();
   const bg = { '': C.rule, cur: t.brand, ok: C.ok, bad: C.bad, ans: '#8CC6EE' } as const;
   return (
     <View style={s.bar}>
-      {QUIZ.map((_, k) => (
-        <View key={k} style={[s.barI, { backgroundColor: bg[barClass(Q, QUIZ, k)] }]} />
+      {items.map((_, k) => (
+        <View key={k} style={[s.barI, { backgroundColor: bg[barClass(Q, items, k)] }]} />
       ))}
     </View>
   );
-}
+});
 
 function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Element {
   const t = useTheme();
   const { sab } = useInsets();
   const scroll = useRef<ScrollViewInstance>(null);
   const fbY = useRef(0);
-  const i = Q.i;
-  const q = QUIZ[i];
+  const items = getActiveQuizQuestions();
+  const i = Math.max(0, Math.min(Q.i, Math.max(0, items.length - 1)));
+  const q = items[i] || QUIZ[0];
   const sel = Q.sel[i];
   const sub = !!Q.sub[i];
   const ok = sub && sel === q.a;
@@ -195,6 +224,10 @@ function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Elemen
   const tryScroll = (): void => {
     if (pending.current > Date.now() && fbY.current > 0) scroll.current?.scrollTo({ y: fbY.current, animated: true });
   };
+  useEffect(() => {
+    fbY.current = 0;
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [i]);
   useEffect(
     () =>
       onQuizFeedback(() => {
@@ -210,7 +243,12 @@ function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Elemen
     ok: { box: { borderColor: C.ok, backgroundColor: C.okTint, boxShadow: `0px 0px 0px 1px ${C.ok}` }, l: C.ok },
     bad: { box: { borderColor: C.bad, backgroundColor: C.badTint, boxShadow: `0px 0px 0px 1px ${C.bad}` }, l: C.bad },
   } as const;
-  const last = i === QUIZ.length - 1;
+  const last = i === items.length - 1;
+  const isDefaultQuiz = items === QUIZ;
+  const pathList = Array.isArray(q.path) ? q.path : [];
+  const stList = Array.isArray(q.st) ? q.st : [];
+  const optList = Array.isArray(q.o) ? q.o : [];
+  const subjectPrefix = isDefaultQuiz ? 'Polity' : pathList[0] || 'UPSC';
   return (
     <>
       <ScrollView
@@ -222,13 +260,13 @@ function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Elemen
         testID="quiz.scroll">
         <View style={s.body}>
           <Txt style={s.meta}>
-            Polity · {q.topic} <Txt style={s.metaSpan}>· {q.pyq}</Txt>
+            {subjectPrefix} · {q.topic} <Txt style={s.metaSpan}>· {q.pyq}</Txt>
           </Txt>
           <Txt style={s.q}>{q.q}</Txt>
-          {q.st.length ? (
+          {stList.length ? (
             <View style={[s.st, { marginBottom: q.ask ? 0 : 10 }]}>
-              {q.st.map((x, k) => (
-                <View key={k} style={[s.li, k < q.st.length - 1 && { marginBottom: 10 }]}>
+              {stList.map((x, k) => (
+                <View key={k} style={[s.li, k < stList.length - 1 && { marginBottom: 10 }]}>
                   <Txt style={s.liB}>{k + 1}.</Txt>
                   <Txt style={s.liS}>{x}</Txt>
                 </View>
@@ -237,13 +275,13 @@ function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Elemen
           ) : null}
           {q.ask ? <Txt style={s.ask}>{q.ask}</Txt> : <View style={{ height: 14 }} />}
           <View accessibilityRole="radiogroup">
-            {q.o.map((o, k) => {
+            {optList.map((o, k) => {
               const st = optState(Q, q, k);
               const tn = tone[st.c];
               return (
                 <Pressable
                   key={k}
-                  style={[s.opt, tn && tn.box, { marginBottom: k < q.o.length - 1 ? 10 : 0 }]}
+                  style={[s.opt, tn && tn.box, { marginBottom: k < optList.length - 1 ? 10 : 0 }]}
                   onPress={() => act('opt', String(k))}
                   disabled={sub}
                   accessibilityRole="radio"
@@ -273,15 +311,15 @@ function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Elemen
               <Txt style={s.ans}>
                 Correct answer:{' '}
                 <Txt style={s.ansB}>
-                  ({L[q.a]}) {q.o[q.a]}
+                  ({L[q.a] ?? String(q.a + 1)}) {optList[q.a] ?? ''}
                 </Txt>
-                {ok ? '' : ` · You chose (${L[sel]})`}
+                {ok ? '' : ` · You chose (${L[sel] ?? String((sel ?? 0) + 1)})`}
               </Txt>
               <Txt style={s.h6}>Explanation</Txt>
               <Txt style={s.ex}>{q.ex}</Txt>
               <Txt style={s.h6}>Syllabus topic</Txt>
               <View style={s.topic}>
-                {q.path.map((p, k) => (
+                {pathList.map((p, k) => (
                   <React.Fragment key={k}>
                     {k ? <Icon name="chev" size={14} color={C.faint} /> : null}
                     <View style={s.topicS}>
@@ -324,15 +362,19 @@ function Question({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Elemen
 }
 
 function Results({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Element {
-  const r = useMemo(() => quizResults(Q, QUIZ), [Q]);
+  const items = getActiveQuizQuestions();
+  const meta = getActiveQuizMeta();
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const r = useMemo(() => quizResults(Q, items, live), [Q, items, live]);
   const dotBg = { ok: C.ok, bad: C.bad, sk: C.paper3 } as const;
+  const missedCount = Math.max(0, r.attempted - r.correct);
   return (
     <ScrollView style={StyleSheet.absoluteFill} contentContainerStyle={{ paddingTop: topH, paddingBottom: 100 }} showsVerticalScrollIndicator={false} testID="quiz.scroll">
       <View style={s.res}>
-        <Eyebrow style={s.resEb}>Polity · Writs & Art. 32</Eyebrow>
+        <Eyebrow style={s.resEb}>{meta?.title || (live ? items[0]?.topic || 'Prelims Practice Quiz' : 'Polity · Writs & Art. 32')}</Eyebrow>
         <View style={s.score}>
           <Txt style={s.scoreB}>{r.correct}</Txt>
-          <Txt style={s.scoreS}>/ {QUIZ.length}</Txt>
+          <Txt style={s.scoreS}>/ {items.length}</Txt>
         </View>
         <Txt style={s.verdictP}>{r.verdict}</Txt>
         <View style={s.grid}>
@@ -349,8 +391,8 @@ function Results({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Element
         </View>
         <Eyebrow>Question map</Eyebrow>
         <View style={s.dots}>
-          {QUIZ.map((_, k) => {
-            const c = dotClass(Q, QUIZ, k);
+          {items.map((_, k) => {
+            const c = dotClass(Q, items, k);
             return (
               <Pressable key={k} style={[s.dot, { backgroundColor: dotBg[c] }]} onPress={() => act('qGo', String(k))} testID={`quiz.dot.${k}`}>
                 <Txt style={[s.dotT, c === 'sk' && { color: C.muted }]}>{k + 1}</Txt>
@@ -359,7 +401,19 @@ function Results({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Element
           })}
         </View>
         <Why title="What PrepAssist will do next" style={{ marginTop: 22 }}>
-          Missed questions are added to tomorrow’s revision set. Your Polity coverage is updated and today’s plan moves on to <Txt style={{ ...font('sans', 700) }}>3 revisions</Txt>.
+          {live ? (
+            <>
+              Syllabus keyword attendance has been updated across {items.length} question{items.length === 1 ? '' : 's'}.{' '}
+              {missedCount > 0
+                ? `Review the ${missedCount} missed question${missedCount === 1 ? '' : 's'} or ask AI Mentor for a step-by-step breakdown.`
+                : 'Strong mastery across all attempted questions.'}
+            </>
+          ) : (
+            <>
+              Missed questions are added to tomorrow’s revision set. Your Polity coverage is updated and today’s plan moves on to{' '}
+              <Txt style={{ ...font('sans', 700) }}>3 revisions</Txt>.
+            </>
+          )}
         </Why>
         <View style={s.btns}>
           <Btn variant="ink" wide label="Review answers" onPress={() => act('qGo', '0')} testID="quiz.review" />
@@ -374,24 +428,81 @@ function Results({ Q, topH }: { Q: QuizState; topH: number }): React.JSX.Element
 /** One renderQuiz(): the page content, rebuilt (remounted) on every render. */
 function Page({ Q }: { Q: QuizState }): React.JSX.Element {
   const { sat } = useInsets();
-  // renderResults() writes fmtT(Date.now() - Q.t0) once; the interval only updates #qzTime
-  const [resT] = useState(() => fmtT(nowMs() - Q.t0));
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const [confirmExit, setConfirmExit] = useState(false);
+  const resT = useMemo(() => (Q.showRes ? fmtT(nowMs() - Q.t0) : '00:00'), [Q.showRes, Q.t0]);
   const pt = Math.max(12, sat);
   // .qz-top: padding-top + 36 row (+ 12 margin + 3 bar) + 10
   const topH = Q.showRes ? pt + 36 + 10 : pt + 36 + 15 + 10;
+  const hasProgress = Object.values(Q.sel || {}).some(v => v !== undefined);
+  const handleClosePress = (): void => {
+    if (live && !Q.done && hasProgress) {
+      setConfirmExit(v => !v);
+      return;
+    }
+    act('quizClose');
+  };
   return (
     <View style={s.page}>
       {Q.showRes ? <Results Q={Q} topH={topH} /> : <Question Q={Q} topH={topH} />}
-      <Top Q={Q} results={Q.showRes ? resT : undefined} />
+      <Top Q={Q} results={Q.showRes ? resT : undefined} onClosePress={handleClosePress} />
+      {confirmExit && live && !Q.done ? (
+        <View
+          style={{
+            position: 'absolute',
+            top: topH,
+            left: 16,
+            right: 16,
+            zIndex: 20,
+            padding: 14,
+            borderRadius: 14,
+            backgroundColor: '#FFFFFF',
+            borderWidth: 1,
+            borderColor: C.rule2,
+            boxShadow: '0px 8px 24px -8px rgba(20, 30, 50, 0.25)',
+            gap: 10,
+          }}
+          testID="quiz.exitPrompt"
+        >
+          <Txt style={{ ...font('sans', 700), fontSize: 14, color: C.ink }}>
+            Save your progress and resume later?
+          </Txt>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Btn
+              variant="ink"
+              small
+              label="Save & Exit"
+              onPress={() => {
+                setConfirmExit(false);
+                saveAndExitQuiz().catch(() => {});
+              }}
+              testID="quiz.saveExit"
+            />
+            <Btn variant="ghost" small label="Cancel" onPress={() => setConfirmExit(false)} />
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
 
 function QuizScreen(): React.JSX.Element | null {
   const Q = useStore(st => st.quiz);
-  const n = useStore(st => st.quizRender);
+  useStore(st => st.quizRender);
+  const directQuestion = useStore(st => st.quizDirectQuestion);
+
+  useEffect(() => {
+    if (!directQuestion) return;
+    const item = mapDirectQuestionToQuizItem(directQuestion);
+    setActiveQuizQuestions([item], {
+      source: 'syllabus',
+      title: directQuestion.topic || 'Syllabus Drill',
+    });
+    setS({ quizDirectQuestion: null });
+  }, [directQuestion]);
+
   if (!Q) return null;
-  return <Page key={n} Q={Q} />;
+  return <Page Q={Q} />;
 }
 
 const view: ViewDef = {

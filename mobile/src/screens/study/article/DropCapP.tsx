@@ -30,8 +30,9 @@ const s = StyleSheet.create({
 });
 
 export function DropCapP({ text, style }: { text: string; style: TextStyle }): React.JSX.Element {
-  const first = text.slice(0, 1);
-  const rest = text.slice(1);
+  const safeText = String(text || '');
+  const first = safeText.slice(0, 1);
+  const rest = safeText.slice(1);
   const lh = (style.lineHeight as number) || 28.38;
   const besideLines = Math.ceil(CAP_H / lh);
   const [capW, setCapW] = useState(0);

@@ -35,15 +35,30 @@ class SceneDelegate: RCTDefaultReactNativeFactoryDelegate, UIWindowSceneDelegate
       connectionOptions: connectionOptions
     )
 
-   
+    for context in connectionOptions.urlContexts {
+      ShareIntentModule.handleIncomingURL(context.url)
+    }
+    if let userActivity = connectionOptions.userActivities.first {
+      ShareIntentModule.handleAppGroupShare()
+      SingularBridge.startSession(with: userActivity)
+    }
   }
 
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    for context in URLContexts {
+      ShareIntentModule.handleIncomingURL(context.url)
+    }
     RCTLinkingManager.scene(scene, openURLContexts: URLContexts)
   }
 
   func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    ShareIntentModule.handleAppGroupShare()
+    SingularBridge.startSession(with: userActivity)
     RCTLinkingManager.scene(scene, continue: userActivity)
+  }
+
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    ShareIntentModule.handleAppGroupShare()
   }
 
   override func bundleURL() -> URL? {

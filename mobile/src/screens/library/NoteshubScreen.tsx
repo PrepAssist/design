@@ -1,21 +1,50 @@
 // Source: PrepAssist.html L8327-L8340 (VIEWS.noteshub)
 // Source: PrepAssist.html L4245-L4280 (.nh-grid, .nh-card, .lx-scan)
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon } from '../../components';
 import { NOTES, NOTESYS, SUBJ } from '../../data';
 import type { ViewDef } from '../../navigation/routes';
+import { getLiveNotesSystem, subscribeLiveHydration } from '../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { adminNoteToReaderView } from '../../services/studyHelpers';
 import { useStore, setS } from '../../store';
 import { font, Txt } from '../../theme';
 import { SySearch, TlHero } from './parts';
+import { allNotes } from './tracker/nt';
 
 function NoteshubScreen(): React.JSX.Element {
   const nh = useStore(s => s.nh);
+  const liveNt = useStore(s => s.NT);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const [, setHydrationTick] = useState(0);
+
+  useEffect(() => {
+    if (!live) return;
+    return subscribeLiveHydration(() => setHydrationTick(t => t + 1));
+  }, [live]);
+
+  const notesList = live
+    ? allNotes({ NT: liveNt })
+        .slice()
+        .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+        .map(n => ({
+          id: n.id,
+          s: n.s,
+          t: n.t,
+          b: n.p,
+          when: n.d,
+          ts: n.ts,
+        }))
+    : NOTES.map(n => ({ ...n, ts: 0 }));
+
+  const compList = live ? getLiveNotesSystem().map(adminNoteToReaderView) : NOTESYS;
+  const compCount = compList.length;
   const q = (nh.q || '').toLowerCase();
-  const subs = [...new Set(NOTES.map(n => n.s))];
-  const mine = NOTES.filter(
-    n => (nh.s === 'all' || n.s === nh.s) && (!q || (n.t + n.b).toLowerCase().includes(q))
+  const subs = [...new Set(notesList.map(n => n.s))];
+  const mine = notesList.filter(
+    n => (nh.s === 'all' || n.s === nh.s) && (!q || (n.t + n.b).toLowerCase().includes(q)),
   );
 
   return (
@@ -28,9 +57,9 @@ function NoteshubScreen(): React.JSX.Element {
         em="in one place"
         sub="Your own notes, scanned pages and verified faculty compendiums — all searchable and ready for AI."
         stats={[
-          [NOTES.length, 'my notes'],
-          [NOTESYS.length, 'compendiums'],
-          [48, 'this month'],
+          [notesList.length, 'my notes'],
+          [compCount, 'compendiums'],
+          [notesList.length + compCount, 'this month'],
         ]}
       />
 
@@ -116,6 +145,19 @@ function NoteshubScreen(): React.JSX.Element {
                 </Pressable>
               );
             })}
+            {live && mine.length === 0 ? (
+              <View style={s.noteCard} testID="noteshub.emptyMine">
+                <Txt style={s.noteSubj}>{notesList.length === 0 ? 'EMPTY' : 'NO MATCHES'}</Txt>
+                <Txt style={s.noteTitle} numberOfLines={2}>
+                  {notesList.length === 0 ? 'No notes yet' : 'No matching notes'}
+                </Txt>
+                <Txt style={s.noteBody} numberOfLines={3}>
+                  {notesList.length === 0
+                    ? 'Tap New note or scan a page to add your first note.'
+                    : 'Try a different keyword or subject filter.'}
+                </Txt>
+              </View>
+            ) : null}
             <Pressable
               style={s.newCard}
               onPress={() => act('push', 'note:new')}
@@ -130,35 +172,42 @@ function NoteshubScreen(): React.JSX.Element {
         </View>
       ) : (
         <View style={s.facWrap}>
-          {NOTESYS.map(n => (
-            <Pressable
-              key={n.id}
-              style={[s.facCard, { borderLeftColor: n.c, borderLeftWidth: 4 }]}
-              onPress={() => act('push', `note2:${n.id}`)}
-              testID={`noteshub.fac.${n.id}`}
-            >
-              <View style={s.facTp}>
-                <View style={s.facSubj}>
-                  <Icon name="learn" size={12} color="#3B5BCC" />
-                  <Txt style={s.facSubjTx}>{n.subj}</Txt>
+          {compList.length > 0 ? (
+            compList.map(n => (
+              <Pressable
+                key={n.id}
+                style={[s.facCard, { borderLeftColor: n.c, borderLeftWidth: 4 }]}
+                onPress={() => act('push', `note2:${n.id}`)}
+                testID={`noteshub.fac.${n.id}`}
+              >
+                <View style={s.facTp}>
+                  <View style={s.facSubj}>
+                    <Icon name="learn" size={12} color="#3B5BCC" />
+                    <Txt style={s.facSubjTx}>{n.subj}</Txt>
+                  </View>
+                  <View style={s.facTag}>
+                    <Txt style={s.facTagTx}>{n.tag}</Txt>
+                  </View>
                 </View>
-                <View style={s.facTag}>
-                  <Txt style={s.facTagTx}>{n.tag}</Txt>
+                <Txt style={s.facTitle}>{n.t}</Txt>
+                <View style={s.facFt}>
+                  <View style={s.facTime}>
+                    <Icon name="clock" size={12} color="#7A8494" />
+                    <Txt style={s.facTimeTx}>{`${n.min} min read · ${n.date}`}</Txt>
+                  </View>
+                  <View style={s.facLink}>
+                    <Txt style={s.facLinkTx}>Read note</Txt>
+                    <Icon name="arrow" size={12} color="#1B8AD3" />
+                  </View>
                 </View>
-              </View>
-              <Txt style={s.facTitle}>{n.t}</Txt>
-              <View style={s.facFt}>
-                <View style={s.facTime}>
-                  <Icon name="clock" size={12} color="#7A8494" />
-                  <Txt style={s.facTimeTx}>{`${n.min} min read · ${n.date}`}</Txt>
-                </View>
-                <View style={s.facLink}>
-                  <Txt style={s.facLinkTx}>Read note</Txt>
-                  <Icon name="arrow" size={12} color="#1B8AD3" />
-                </View>
-              </View>
-            </Pressable>
-          ))}
+              </Pressable>
+            ))
+          ) : (
+            <View style={s.facCard} testID="noteshub.emptyFac">
+              <Txt style={s.facTitle}>No compendiums available yet</Txt>
+              <Txt style={s.noteBody}>Published faculty compendiums will appear here once synced.</Txt>
+            </View>
+          )}
         </View>
       )}
 

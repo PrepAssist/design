@@ -5,8 +5,8 @@
 // S.buyStep; byPay swaps the content without closing the sheet, as `$('#sheet').innerHTML = …` does.
 // Computed from reference/android/sheet-purchase-confirm-{pro,ultimate,vault,pack},
 // sheet-purchase-processing, sheet-purchase-done-{pro,ultimate,vault,pack}.
-import React, { useEffect } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import React, { useEffect, useReducer } from 'react';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -22,16 +22,23 @@ import type { IconName } from '../../icons/iconPaths.generated';
 import type { SheetProps } from '../../navigation/routes';
 import { buyItem } from '../../screens/account/buy';
 import { addD, fmtShort } from '../../screens/account/mePage';
+import { resolveDisplayPrice, subscribeStoreKitPrices } from '../../services/iap';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
 import { font, Txt, useInsets } from '../../theme';
 
 const IC_BG: Record<string, object> = {
+  starter: { backgroundImage: 'linear-gradient(145deg, #38BDF8, #0284C7)' },
   pro: { backgroundImage: 'linear-gradient(145deg, #8B69FF, #5631D1)' },
   ultimate: { backgroundImage: 'linear-gradient(145deg, #FFE7A8, #C99634)' },
   vault: { backgroundColor: '#0E9A8A' },
   pack: { backgroundColor: '#F5A01F' },
 };
 const PAY_BG: Record<string, object> = {
+  starter: {
+    backgroundImage: 'linear-gradient(90deg, #0EA5E9, #0284C7)',
+    boxShadow: '0px 14px 24px -14px rgba(14, 165, 233, 0.85)',
+  },
   pro: {
     backgroundImage: 'linear-gradient(90deg, #6A45E8, #B05BE0)',
     boxShadow: '0px 14px 24px -14px rgba(106, 69, 232, 0.8)',
@@ -112,8 +119,11 @@ function Pop(): React.JSX.Element {
 
 function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
   const step = useStore(st => st.buyStep);
+  const [, bumpPrices] = useReducer(x => x + 1, 0);
+  useEffect(() => subscribeStoreKitPrices(() => bumpPrices()), []);
   const credits = useStore(st => st.me.credits);
   const { sab } = useInsets();
+  const isDemo = !isLiveSession() || isDemoHarnessMode();
   const [kind, id] = (arg ?? '').split(':');
   const it = buyItem(kind, id);
   if (!it) return null;
@@ -124,7 +134,11 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
         <View style={[s.wait, { paddingBottom: sab + 26 }]}>
           <Spin />
           <Txt style={s.waitB}>Processing payment…</Txt>
-          <Txt style={s.waitS}>Confirming with your UPI app</Txt>
+          <Txt style={s.waitS}>
+            {Platform.OS === 'ios'
+              ? 'Confirming with the App Store'
+              : 'Confirming with your UPI app'}
+          </Txt>
         </View>
       </>
     );
@@ -146,7 +160,7 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
               'Cloud Vault is unlocked — 1 GB more space for your PDFs and scans.'
             ) : it.id === 'pack' ? (
               <>
-                <Txt style={s.doneB}>{`${it.credits} credits`}</Txt>
+                <Txt style={s.doneB}>{`${it.credits} ${it.credits === 1 ? 'credit' : 'credits'}`}</Txt>
                 {' added. Your balance is now '}
                 <Txt style={s.doneB}>{String(credits)}</Txt>.
               </>
@@ -155,7 +169,7 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
                 {'Welcome to '}
                 <Txt style={s.doneB}>{it.n}</Txt>
                 {'. '}
-                <Txt style={s.doneB}>{`${it.credits} credits`}</Txt>
+                <Txt style={s.doneB}>{`${it.credits} ${it.credits === 1 ? 'credit' : 'credits'}`}</Txt>
                 {' are in your wallet.'}
               </>
             )}
@@ -179,6 +193,7 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
     );
   }
   const ult = it.id === 'ultimate';
+  const displayPrice = resolveDisplayPrice(kind, kind === 'pack' ? String(it.credits) : id, it.p);
   const rows: [string, React.ReactNode][] = [
     [
       'You get',
@@ -204,7 +219,7 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
           <Txt style={s.itemB}>{it.n}</Txt>
           <Txt style={s.itemS}>{it.kind}</Txt>
         </View>
-        <Txt style={s.itemP}>{'₹' + it.p}</Txt>
+        <Txt style={s.itemP}>{displayPrice}</Txt>
       </View>
       <View style={s.rows}>
         {rows.map(([k, v]) => (
@@ -215,16 +230,18 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
             ) : (
               <View style={s.upi}>
                 <View style={s.upiI}>
-                  <Txt style={s.upiIT}>UPI</Txt>
+                  <Txt style={s.upiIT}>{Platform.OS === 'ios' ? 'IAP' : 'UPI'}</Txt>
                 </View>
-                <Txt style={s.rowV}>Google Pay · divya@okaxis</Txt>
+                <Txt style={s.rowV}>
+                  {Platform.OS === 'ios' ? 'Apple App Store' : 'Razorpay · UPI / Cards'}
+                </Txt>
               </View>
             )}
           </View>
         ))}
         <View style={[s.row, s.tot]}>
           <Txt style={s.totK}>Total today</Txt>
-          <Txt style={s.totV}>{'₹' + it.p}</Txt>
+          <Txt style={s.totV}>{displayPrice}</Txt>
         </View>
       </View>
       <Pressable
@@ -233,13 +250,21 @@ function PurchaseSheet({ arg }: SheetProps): React.JSX.Element | null {
         testID="sheet.purchase.pay"
       >
         <Icon name="lock" size={16} color={ult ? '#F7DE8E' : '#fff'} />
-        <Txt style={[s.payT, ult && s.payTU]}>{'Pay ₹' + it.p}</Txt>
+        <Txt style={[s.payT, ult && s.payTU]}>
+          {Platform.OS === 'ios' ? `Continue · ${displayPrice}` : `Pay ${displayPrice}`}
+        </Txt>
       </Pressable>
-      <Txt style={s.note}>
-        {(kind === 'plan'
-          ? 'Cancel anytime, at least 24 hours before renewal. '
-          : '') + 'Prototype checkout — no real payment is made.'}
-      </Txt>
+      {kind === 'plan' || isDemo ? (
+        <Txt style={s.note}>
+          {(kind === 'plan'
+            ? 'Cancel anytime, at least 24 hours before renewal.'
+            : '') +
+            (isDemo
+              ? (kind === 'plan' ? ' ' : '') +
+                'Prototype checkout — no real payment is made.'
+              : '')}
+        </Txt>
+      ) : null}
     </SheetFrame>
   );
 }

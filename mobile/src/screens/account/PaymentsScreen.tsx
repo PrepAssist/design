@@ -2,7 +2,7 @@
 // Source: PrepAssist.html L3434-L3460 (.py-*), L2255 (@keyframes tabIn), L9312-L9313 and L9340 (ds-handoff radius/button sizes)
 // Computed from reference/android/view-payments (empty) and view-payments-with-receipt.
 // sum.toLocaleString('en-IN') is written out by hand (Hermes' Intl grouping is not relied upon).
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -14,9 +14,13 @@ import { act } from '../../actions';
 import { Icon } from '../../components';
 import { PLAN_N } from '../../data/plans';
 import type { IconName } from '../../icons/iconPaths.generated';
+import { toast } from '../../navigation/nav';
 import type { ViewDef } from '../../navigation/routes';
 import { easeVar } from '../../shell/anim';
-import { useStore } from '../../store';
+import { downloadPaymentInvoiceById } from '../../services/accountHelpers';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { fetchUserPayments } from '../../services/sync';
+import { setS, useStore } from '../../store';
 import type { Payment } from '../../store/slices/account';
 import { font, Txt } from '../../theme';
 import { ME } from './mePage';
@@ -72,7 +76,13 @@ function Receipt({ p }: { p: Payment }): React.JSX.Element {
         </View>
         <Pressable
           style={s.inv}
-          onPress={() => act(`toast:Invoice ${p.id} saved to Downloads`)}
+          onPress={() => {
+            if (!isLiveSession()) {
+              act(`toast:Invoice ${p.id} saved to Downloads`);
+              return;
+            }
+            downloadPaymentInvoiceById(p.id);
+          }}
           testID={`payments.invoice.${p.id}`}
         >
           <Icon name="download" size={13} color="#14161C" />
@@ -86,11 +96,39 @@ function Receipt({ p }: { p: Payment }): React.JSX.Element {
 function PaymentsScreen(): React.JSX.Element {
   const P = useStore(st => st.me.payments);
   const plan = useStore(st => st.me.plan);
-  const sum = P.reduce((x, p) => x + p.amt, 0);
+  const rawTier = useStore(st => st.me.rawTier);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    const uid = getCurrentUid();
+    if (!isLiveSession() || isDemoHarnessMode() || !uid) {
+      act('restore');
+      return;
+    }
+    setRefreshing(true);
+    try {
+      const synced = await fetchUserPayments(uid);
+      setS(st => ({ me: { ...st.me, payments: synced } }));
+      toast(
+        synced.length > 0 ? 'Payment history updated' : 'No payments found',
+        'check',
+      );
+    } catch {
+      toast('Could not refresh payments.', 'x');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  const sum = P.reduce((x, p) => x + (Number(p.amt) || 0), 0);
+  const planLabel =
+    rawTier === 'starter' && plan === 'free'
+      ? 'Starter Monthly'
+      : PLAN_N[plan] ?? PLAN_N.free;
   const cells: [string, string][] = [
     ['Total spent', '₹' + inr(sum)],
     ['Receipts', String(P.length)],
-    ['Plan', PLAN_N[plan]],
+    ['Plan', planLabel],
   ];
   return (
     <View style={ME.page}>
@@ -109,7 +147,20 @@ function PaymentsScreen(): React.JSX.Element {
       </View>
       {P.length ? (
         <>
-          <Txt style={[ME.h6, s.h]}>Purchase history</Txt>
+          <View style={s.hRow}>
+            <Txt style={[ME.h6, s.h]}>Purchase history</Txt>
+            <Pressable
+              style={s.refBtn}
+              onPress={handleRefresh}
+              disabled={refreshing}
+              testID="payments.refresh"
+            >
+              <Icon name="refresh" size={13} color="#1B8AD3" />
+              <Txt style={s.refBtnT}>
+                {refreshing ? 'Syncing…' : 'Refresh'}
+              </Txt>
+            </Pressable>
+          </View>
           {P.map(p => (
             <Receipt key={p.id} p={p} />
           ))}
@@ -215,7 +266,29 @@ const s = StyleSheet.create({
     color: '#fff',
     marginTop: 4,
   },
-  h: { marginTop: 22, marginHorizontal: 4, marginBottom: 10 },
+  h: { marginHorizontal: 4 },
+  hRow: {
+    marginTop: 22,
+    marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  refBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#EAF4FC',
+  },
+  refBtnT: {
+    ...font('sans', 700),
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: '#1B8AD3',
+  },
   rc: {
     marginBottom: 12,
     borderRadius: 16,

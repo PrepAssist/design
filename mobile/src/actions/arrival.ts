@@ -8,6 +8,7 @@
 //           kept by the shared Field component (src/components/Field.tsx), which handles the tap itself.
 //   target  A.target (L7042) is unreachable from any UI (owner decision: dead code, not ported).
 import { go, openSheet } from '../navigation/nav';
+import safeStorage from '../services/safeStorage';
 import {
   authTab,
   bookExit,
@@ -35,10 +36,18 @@ export const handlers: HandlerMap = {
   bookNext: () => bookNext(),
   bookReplay: () => bookReplay(),
   sound: () => toggleSound(),
-  introNext: () => introNext(),
+  introNext: () => {
+    if (getS().intro === 3) {
+      safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => {});
+    }
+    introNext();
+  },
   introPrev: () => setIntro(getS().intro - 1),
   introGo: i => setIntro(Number(i)),
-  introSkip: () => go('auth'),
+  introSkip: () => {
+    safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => {});
+    go('auth');
+  },
   // L6985
   authTab: m => authTab(m),
   signin: () => submitAuth('in'),

@@ -8,6 +8,7 @@ import { act } from '../../actions';
 import { Field, Icon, Logo } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { AcHolo } from './AcHolo';
@@ -58,6 +59,7 @@ function Personal(): React.JSX.Element {
   const edit = useStore(st => st.me.edit);
   const name = useStore(st => st.user.name);
   const phone = useStore(st => st.me.phone);
+  const optional = useStore(st => st.optional);
   const [n, setN] = useState(name);
   const [ph, setPh] = useState(phone);
   if (edit) {
@@ -102,11 +104,12 @@ function Personal(): React.JSX.Element {
       </View>
     );
   }
+  const demo = !isLiveSession() || isDemoHarnessMode();
   const kv: [string, string][] = [
-    ['Full name', name],
-    ['Phone', '+91 ' + phone],
-    ['Target', 'UPSC CSE 2027 · IAS'],
-    ['Optional', 'Sociology'],
+    ['Full name', name || (demo ? 'Aspirant' : '—')],
+    ['Phone', phone ? (phone.startsWith('+') ? phone : '+91 ' + phone) : '—'],
+    ['Target', demo ? 'UPSC CSE 2027 · IAS' : 'UPSC CSE'],
+    ['Optional', optional || (demo ? 'Sociology' : 'Not selected')],
   ];
   return (
     <View style={s.sec}>
@@ -195,8 +198,10 @@ function AccountScreen(): React.JSX.Element {
   const name = useStore(st => st.user.name);
   const email = useStore(st => st.user.email);
   const [card, setCard] = useState({ w: 372, h: 212.33 });
-  const initials = name
-    .split(' ')
+  const initials = (name || 'A')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
     .map(x => x[0])
     .slice(0, 2)
     .join('')
@@ -234,7 +239,7 @@ function AccountScreen(): React.JSX.Element {
             </Txt>
             <Txt style={s.fdS}>Aspirant no.</Txt>
             <Txt style={[s.fdB, s.mono]} numberOfLines={1} ellipsizeMode="tail">
-              PA-27-04182
+              {getCurrentUid() ? `PA-${getCurrentUid()!.slice(0, 6).toUpperCase()}` : 'PA-27-04182'}
             </Txt>
           </View>
           <AcHolo style={s.holo} />
@@ -269,7 +274,7 @@ function AccountScreen(): React.JSX.Element {
           ri="b"
           icon="lock"
           title="Password"
-          sub="Encrypted with Firebase Auth · changed 18 Oct"
+          sub={!isLiveSession() || isDemoHarnessMode() ? 'Encrypted with Firebase Auth · changed 18 Oct' : 'Encrypted with Firebase Auth'}
           first
           after={<Badge icon="lock" label="Locked" />}
         />
@@ -277,7 +282,7 @@ function AccountScreen(): React.JSX.Element {
           ri="o"
           icon="device"
           title="This device"
-          sub="iPhone · active now"
+          sub={Platform.OS === 'android' ? 'Android · active now' : 'iPhone · active now'}
           first={false}
           after={<View style={s.dot} />}
         />
@@ -296,7 +301,7 @@ function AccountScreen(): React.JSX.Element {
           ri="v"
           logo
           title="PrepAssist v1.0.9"
-          sub="Release build · iOS"
+          sub={`Release build · ${Platform.OS === 'android' ? 'Android' : 'iOS'}`}
           first
           after={<Badge ok label="Up to date" />}
         />

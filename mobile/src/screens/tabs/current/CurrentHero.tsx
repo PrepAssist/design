@@ -13,16 +13,16 @@
 //   .cx-st b   Inter Tight 800 19/19; span 10.5/15.225 opacity .75 margin-top 3
 //   .cx-bar    7 high, gap 3, radius 4; .cx-leg margin-top 7, gap 4 10, Inter 600 10.5 rgba(255,255,255,.82), dot 6 + margin-right 4
 //   .cx-readbar margin-top 10, gap 10, Inter 600 11.5 rgba(255,255,255,.7); track 3 high rgba(255,255,255,.18); fill #FFD27A (width .6s var(--ease))
-import React, { useEffect } from 'react';
+import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import Svg, { G, Path, Rect } from 'react-native-svg';
 import { act } from '../../../actions';
 import { Backdrop, Icon } from '../../../components';
 import { MONS } from '../../../data';
 import type { ArticlesItem } from '../../../data';
 import { useAppSize } from '../../../shell/AppSize';
-import { easeCss, easeVar, useTransition } from '../../../shell/anim';
+import { easeVar, useTransition } from '../../../shell/anim';
 import { font, Txt, useInsets, usePlan } from '../../../theme';
 import { PLAN_HERO_BG, PlanSheen } from '../home/HomeSky';
 import { dayOfYear, fmtLong, gsColor, gsCounts, GS_KEYS, gsRoman } from './currentLogic';
@@ -30,20 +30,16 @@ import { dayOfYear, fmtLong, gsColor, gsCounts, GS_KEYS, gsRoman } from './curre
 const FREE_BG =
   'radial-gradient(90% 70% at 100% 0%, rgba(79,176,236,0.55) 0%, transparent 60%), radial-gradient(60% 50% at 0% 100%, rgba(245,160,31,0.18), transparent 70%), linear-gradient(165deg, #0E2340 0%, #14304F 50%, #1B4C7C 100%)';
 
-/** .cx-live: `dpu 1.8s infinite` from box-shadow 0 0 0 0 rgba(255,107,107,.6) to 0 0 0 8px transparent at 70 %. */
+/** .cx-live: 7 px dot with static soft halo ring. */
 function Live(): React.JSX.Element {
-  const p = useSharedValue(0);
-  useEffect(() => {
-    p.value = withRepeat(withSequence(withTiming(1, { duration: 1260, easing: easeCss }), withTiming(2, { duration: 540, easing: easeCss })), -1);
-  }, [p]);
-  const ring = useAnimatedStyle(() => {
-    const spread = p.value <= 1 ? 8 * p.value : 8 * (2 - p.value);
-    const a = p.value <= 1 ? 0.6 * (1 - p.value) : 0;
-    return { width: 7 + 2 * spread, height: 7 + 2 * spread, borderRadius: 3.5 + spread, left: -spread, top: -spread, backgroundColor: `rgba(255,107,107,${a})` };
-  });
   return (
     <View style={styles.live}>
-      <Animated.View style={[styles.liveRing, ring]} />
+      <View
+        style={[
+          styles.liveRing,
+          { width: 15, height: 15, borderRadius: 7.5, left: -4, top: -4, backgroundColor: 'rgba(255,107,107,0.22)' },
+        ]}
+      />
       <View style={styles.liveDot} />
     </View>
   );
@@ -61,7 +57,24 @@ function Hairlines({ width }: { width: number }): React.JSX.Element {
   );
 }
 
-export function CurrentHero({ sel, isToday, list, readN }: { sel: Date; isToday: boolean; list: readonly ArticlesItem[]; readN: number }): React.JSX.Element {
+export function CurrentHero({
+  sel,
+  isToday,
+  list,
+  readN,
+  browseAll,
+  loading,
+  onToggleBrowseAll,
+}: {
+  sel: Date;
+  isToday: boolean;
+  list: readonly ArticlesItem[];
+  readN: number;
+  browseAll?: boolean;
+  loading?: boolean;
+  onToggleBrowseAll?: () => void;
+}): React.JSX.Element {
+  void loading;
   const plan = usePlan();
   const { sat } = useInsets();
   const { w } = useAppSize();
@@ -98,11 +111,24 @@ export function CurrentHero({ sel, isToday, list, readN }: { sel: Date; isToday:
           </View>
         </Pressable>
       </View>
-      <View style={styles.date}>
-        {isToday ? <Live /> : null}
-        <Txt style={styles.dateT}>
-          {isToday ? 'Today’s paper' : 'Archive edition'} · {fmtLong(sel)}
-        </Txt>
+      <View style={styles.dateRow}>
+        <View style={styles.date}>
+          {isToday && !browseAll ? <Live /> : null}
+          <Txt style={styles.dateT} numberOfLines={1} ellipsizeMode="tail">
+            {browseAll ? 'All editions · Latest 100 stories' : `${isToday ? 'Today’s paper' : 'Archive edition'} · ${fmtLong(sel)}`}
+          </Txt>
+        </View>
+        {onToggleBrowseAll ? (
+          <Pressable
+            style={[styles.browseBtn, browseAll && styles.browseBtnOn]}
+            onPress={onToggleBrowseAll}
+            accessibilityRole="button"
+            accessibilityState={{ selected: !!browseAll }}
+            testID="current.browseAll"
+          >
+            <Txt style={[styles.browseT, browseAll && styles.browseTOn]}>{browseAll ? 'By Date' : 'Browse All'}</Txt>
+          </Pressable>
+        ) : null}
       </View>
       <View style={styles.sum}>
         <View>
@@ -164,8 +190,22 @@ const styles = StyleSheet.create({
   calSpan: { flexDirection: 'row', alignItems: 'baseline', gap: 5, opacity: 0.92 },
   calB: { ...font('serif', 800), fontSize: 17, lineHeight: 24.65, color: '#fff' },
   calT: { ...font('sans', 600), fontSize: 12.5, lineHeight: 18.125, color: '#fff' },
-  date: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 6 },
-  dateT: { fontSize: 12, lineHeight: 17.4, color: 'rgba(255,255,255,0.78)' },
+  dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6 },
+  date: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 },
+  dateT: { flexShrink: 1, fontSize: 12, lineHeight: 17.4, color: 'rgba(255,255,255,0.78)' },
+  browseBtn: {
+    height: 26,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  browseBtnOn: { backgroundColor: '#FFD27A', borderColor: '#FFD27A' },
+  browseT: { ...font('sans', 700), fontSize: 11, lineHeight: 15, color: '#FFFFFF' },
+  browseTOn: { color: '#14161C' },
   live: { width: 7, height: 7 },
   liveRing: { position: 'absolute' },
   liveDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#FF6B6B' },

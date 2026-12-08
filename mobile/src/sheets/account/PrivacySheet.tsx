@@ -3,38 +3,56 @@
 import React from 'react';
 import { act } from '../../actions';
 import { SheetFrame } from '../../components';
+import {
+  persistPreferenceValue,
+  requestUserDataExport,
+} from '../../services/accountHelpers';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { useStore } from '../../store';
 import { SetBtn, SetTog } from './SetRow';
 
-const ROWS: [string, boolean][] = [
-  ['Use my answers to improve evaluations', true],
-  ['Show me on the weekly leaderboard', false],
-  ['Personalised recommendations', true],
+const ROWS: [string, boolean, 'privacyImprove' | 'privacyLeaderboard' | 'privacyRecs'][] = [
+  ['Use my answers to improve evaluations', true, 'privacyImprove'],
+  ['Show me on the weekly leaderboard', false, 'privacyLeaderboard'],
+  ['Personalised recommendations', true, 'privacyRecs'],
 ];
 
 function PrivacySheet(): React.JSX.Element {
+  const me = useStore(s => s.me);
+  const live = isLiveSession() && !isDemoHarnessMode();
   return (
     <SheetFrame title="Privacy" testID="sheet.privacy">
-      {ROWS.map(([l, on], i) => (
+      {ROWS.map(([l, on, key], i) => (
         <SetTog
           key={l}
           label={l}
           initial={on}
+          value={live ? (me[key] ?? on) : undefined}
+          onToggle={
+            live
+              ? next => persistPreferenceValue(key, next)
+              : undefined
+          }
           testID={`sheet.privacy.tog.${i}`}
         />
       ))}
       <SetBtn
         icon="share"
         label="Download my data"
-        onPress={() =>
-          act('toast:We’ll email your data export within 24 hours')
-        }
+        onPress={() => {
+          requestUserDataExport().catch(() => {});
+        }}
         testID="sheet.privacy.export"
       />
       <SetBtn
         icon="x"
         label="Delete account"
         red
-        onPress={() => act('toast:Account deletion would require confirmation')}
+        onPress={() =>
+          live
+            ? act('delAsk')
+            : act('toast:Account deletion would require confirmation')
+        }
         testID="sheet.privacy.delete"
       />
     </SheetFrame>

@@ -20,6 +20,20 @@ export interface Me extends Omit<StateMe, 'payments' | 'plan'> {
   plan: 'free' | 'pro' | 'ultimate';
   payments: Payment[];
   ledger: StateMeLedgerItem[];
+  studyGoal?: string;
+  preferredPaper?: string;
+  weeklySummary?: boolean;
+  quietHours?: boolean;
+  darkMode?: boolean;
+  privacyImprove?: boolean;
+  privacyLeaderboard?: boolean;
+  privacyRecs?: boolean;
+  readArticleIds?: string[];
+  profileIncomplete?: boolean;
+  city?: string;
+  storageLimitBytes?: number;
+  isUnlimitedStorage?: boolean;
+  rawTier?: string;
 }
 
 /** STS (L8510): `on` is the state; nodes and timers are runtime audio objects kept in actions/account. */

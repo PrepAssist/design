@@ -2,7 +2,7 @@
 // The mentor and search sheets and the article reader render with their copy and react to their verbs.
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { act as dispatch } from '../../actions';
+import { act as dispatch, resolveInteractiveToolAction } from '../../actions';
 import { __resetNavTimers, push } from '../../navigation/nav';
 import { AppSizeContext } from '../../shell/AppSize';
 import { PageLayer } from '../../shell/PageLayer';
@@ -105,4 +105,51 @@ test('article: reader copy, text size and save', () => {
   expect(getS().saved.has('c1')).toBe(true);
   run(() => dispatch('arNext', 'c2'));
   expect(getS().stack[getS().stack.length - 1].arg).toBe('c2');
+});
+
+test('search: tool launchers route to interactive add/test targets', () => {
+  expect(resolveInteractiveToolAction('courses')).toBe('tab:learn');
+  expect(resolveInteractiveToolAction('xray')).toBe('push:xrayhome');
+  expect(resolveInteractiveToolAction('mindmap')).toBe('push:mindmaps');
+  expect(resolveInteractiveToolAction('notes')).toBe('push:tracker');
+  expect(resolveInteractiveToolAction('tests')).toBe('push:testquiz');
+  expect(resolveInteractiveToolAction('cloud')).toBe('push:cloud');
+  expect(resolveInteractiveToolAction('mentor')).toBe('tool:mentor');
+
+  const r = render();
+  const openSearch = (): void => {
+    run(() => {
+      dispatch('cmdk');
+      jest.advanceTimersByTime(500);
+    });
+  };
+  openSearch();
+
+  const pressTool = (title: string): void => {
+    const items = r.root.findAll(n => n.props?.title === title && typeof n.props?.onPress === 'function');
+    expect(items.length).toBeGreaterThan(0);
+    run(() => {
+      items[0].props.onPress();
+      jest.advanceTimersByTime(500);
+    });
+  };
+
+  pressTool('X-Ray Reader');
+  expect(getS().stack[getS().stack.length - 1].id).toBe('xrayhome');
+
+  openSearch();
+  pressTool('AI Mindmaps');
+  expect(getS().stack[getS().stack.length - 1].id).toBe('mindmaps');
+
+  openSearch();
+  pressTool('Notes');
+  expect(getS().stack[getS().stack.length - 1].id).toBe('tracker');
+
+  openSearch();
+  pressTool('Test Series');
+  expect(getS().stack[getS().stack.length - 1].id).toBe('testquiz');
+
+  openSearch();
+  pressTool('Courses & Lectures');
+  expect(getS().tab).toBe('learn');
 });

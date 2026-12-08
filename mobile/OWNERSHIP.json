@@ -67,14 +67,14 @@
     "views": {
       "practice": 12,
       "study": 10,
-      "library": 12,
+      "library": 13,
       "account": 8
     },
     "sheets": {
       "account": 12,
-      "tabs": 4,
+      "tabs": 5,
       "arrival": 2,
-      "library": 12,
+      "library": 15,
       "study": 4,
       "practice": 1
     },
@@ -93,22 +93,22 @@
       "book": {
         "file": "src/screens/arrival/BookStage.tsx",
         "area": "arrival",
-        "placeholder": true
+        "placeholder": false
       },
       "intro": {
         "file": "src/screens/arrival/IntroStage.tsx",
         "area": "arrival",
-        "placeholder": true
+        "placeholder": false
       },
       "auth": {
         "file": "src/screens/arrival/AuthStage.tsx",
         "area": "arrival",
-        "placeholder": true
+        "placeholder": false
       },
       "verify": {
         "file": "src/screens/arrival/VerifyStage.tsx",
         "area": "arrival",
-        "placeholder": true
+        "placeholder": false
       },
       "app": {
         "file": "src/shell/StageHost.tsx",
@@ -120,433 +120,458 @@
       "home": {
         "file": "src/screens/tabs/HomeTab.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "learn": {
         "file": "src/screens/tabs/LearnTab.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "practice": {
         "file": "src/screens/tabs/PracticeTab.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "current": {
         "file": "src/screens/tabs/CurrentTab.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "menu": {
         "file": "src/screens/tabs/MenuTab.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "profile": {
         "file": "src/screens/tabs/ProfileTab.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       }
     },
     "views": {
       "quiz": {
         "file": "src/screens/practice/QuizScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "qbank": {
         "file": "src/screens/practice/QbankScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "pqb": {
         "file": "src/screens/practice/PqbScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "testquiz": {
         "file": "src/screens/practice/TestquizScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "engine": {
         "file": "src/screens/practice/EngineScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "tests": {
         "file": "src/screens/practice/TestsScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "history": {
         "file": "src/screens/practice/HistoryScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "mains": {
         "file": "src/screens/practice/MainsScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "mainsResult": {
         "file": "src/screens/practice/MainsResultScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "answerbank": {
         "file": "src/screens/practice/AnswerbankScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "answer": {
         "file": "src/screens/practice/AnswerScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "pastevals": {
         "file": "src/screens/practice/PastevalsScreen.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "lesson": {
         "file": "src/screens/study/LessonScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "courses": {
         "file": "src/screens/study/CoursesScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "course": {
         "file": "src/screens/study/CourseScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "note": {
         "file": "src/screens/study/NoteScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "mindmap": {
         "file": "src/screens/study/MindmapScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "mindmaps": {
         "file": "src/screens/study/MindmapsScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "calendar": {
         "file": "src/screens/study/CalendarScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "plan": {
         "file": "src/screens/study/PlanScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "article": {
         "file": "src/screens/study/ArticleScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "saved": {
         "file": "src/screens/study/SavedScreen.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "noteshub": {
         "file": "src/screens/library/NoteshubScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "notesys": {
         "file": "src/screens/library/NotesysScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "note2": {
         "file": "src/screens/library/Note2Screen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "tracker": {
         "file": "src/screens/library/TrackerScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "folder": {
         "file": "src/screens/library/FolderScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "ntNote": {
         "file": "src/screens/library/NtNoteScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "xrayhome": {
         "file": "src/screens/library/XrayhomeScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "xray": {
         "file": "src/screens/library/XrayScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "syllabus": {
         "file": "src/screens/library/SyllabusScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "upload": {
         "file": "src/screens/library/UploadScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "cloud": {
         "file": "src/screens/library/CloudScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "querydb": {
         "file": "src/screens/library/QuerydbScreen.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
+      },
+      "vaultChat": {
+        "file": "src/screens/library/VaultChatScreen.tsx",
+        "area": "library",
+        "placeholder": false
       },
       "account": {
         "file": "src/screens/account/AccountScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "wallet": {
         "file": "src/screens/account/WalletScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "payments": {
         "file": "src/screens/account/PaymentsScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "upgrade": {
         "file": "src/screens/account/UpgradeScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "settings": {
         "file": "src/screens/account/SettingsScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "status": {
         "file": "src/screens/account/StatusScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "legal": {
         "file": "src/screens/account/LegalScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "onestep": {
         "file": "src/screens/account/OnestepScreen.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       }
     },
     "sheets": {
       "credits": {
         "file": "src/sheets/account/CreditsSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "revisions": {
         "file": "src/sheets/tabs/RevisionsSheet.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "forgot": {
         "file": "src/sheets/arrival/ForgotSheet.tsx",
         "area": "arrival",
-        "placeholder": true
+        "placeholder": false
       },
       "changeEmail": {
         "file": "src/sheets/arrival/ChangeEmailSheet.tsx",
         "area": "arrival",
-        "placeholder": true
+        "placeholder": false
       },
       "account": {
         "file": "src/sheets/account/AccountSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "prefs": {
         "file": "src/sheets/account/PrefsSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "language": {
         "file": "src/sheets/account/LanguageSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "subscription": {
         "file": "src/sheets/account/SubscriptionSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "payments": {
         "file": "src/sheets/account/PaymentsSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "settings": {
         "file": "src/sheets/account/SettingsSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "privacy": {
         "file": "src/sheets/account/PrivacySheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "coverage": {
         "file": "src/sheets/tabs/CoverageSheet.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "allTools": {
         "file": "src/sheets/tabs/AllToolsSheet.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "upload": {
         "file": "src/sheets/library/UploadSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "ledger": {
         "file": "src/sheets/account/LedgerSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "lowCredits": {
         "file": "src/sheets/account/LowCreditsSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "delAsk": {
         "file": "src/sheets/account/DelAskSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "mentor": {
         "file": "src/sheets/study/MentorSheet.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "search": {
         "file": "src/sheets/study/SearchSheet.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "editionCalendar": {
         "file": "src/sheets/study/EditionCalendarSheet.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "currentFilter": {
         "file": "src/sheets/tabs/CurrentFilterSheet.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "purchase": {
         "file": "src/sheets/account/PurchaseSheet.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       },
       "pqbAttempts": {
         "file": "src/sheets/practice/PqbAttemptsSheet.tsx",
         "area": "practice",
-        "placeholder": true
+        "placeholder": false
       },
       "syllabusTopic": {
         "file": "src/sheets/library/SyllabusTopicSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "syllabusFilter": {
         "file": "src/sheets/library/SyllabusFilterSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "savedAddLink": {
         "file": "src/sheets/study/SavedAddLinkSheet.tsx",
         "area": "study",
-        "placeholder": true
+        "placeholder": false
       },
       "cloudDelete": {
         "file": "src/sheets/library/CloudDeleteSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "trackerSplitPdf": {
         "file": "src/sheets/library/TrackerSplitPdfSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "trackerNewFolder": {
         "file": "src/sheets/library/TrackerNewFolderSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "trackerOptional": {
         "file": "src/sheets/library/TrackerOptionalSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "xrayInsight": {
         "file": "src/sheets/library/XrayInsightSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "xrayTerm": {
         "file": "src/sheets/library/XrayTermSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "noteNew": {
         "file": "src/sheets/library/NoteNewSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "noteUpdates": {
         "file": "src/sheets/library/NoteUpdatesSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
       },
       "trackerInbox": {
         "file": "src/sheets/library/TrackerInboxSheet.tsx",
         "area": "library",
-        "placeholder": true
+        "placeholder": false
+      },
+      "shareIntent": {
+        "file": "src/sheets/library/ShareIntentSheet.tsx",
+        "area": "library",
+        "placeholder": false
+      },
+      "pdfRange": {
+        "file": "src/sheets/library/PdfRangeSheet.tsx",
+        "area": "library",
+        "placeholder": false
+      },
+      "vaultInspector": {
+        "file": "src/sheets/library/VaultInspectorSheet.tsx",
+        "area": "library",
+        "placeholder": false
+      },
+      "flashcardExpand": {
+        "file": "src/sheets/tabs/FlashcardExpandSheet.tsx",
+        "area": "tabs",
+        "placeholder": false
       }
     },
     "overlays": {
       "reel": {
         "file": "src/screens/tabs/ReelViewerOverlay.tsx",
         "area": "tabs",
-        "placeholder": true
+        "placeholder": false
       },
       "planMagic": {
         "file": "src/screens/account/PlanMagicOverlay.tsx",
         "area": "account",
-        "placeholder": true
+        "placeholder": false
       }
     }
   },

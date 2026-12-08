@@ -9,16 +9,9 @@
 //   pro / ultimate: .nav::after, a 2px line at top -1px with a moving gradient
 //            (transparent, --pl-a, --pl-b, --pl-a, transparent; background-size 200%; plLine 4s linear infinite)
 //   ultimate: background rgba(13,11,7,.96), border-top #2A2215, buttons #8C8270, `.on` #F2C94C
-import React, { useEffect } from 'react';
+import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import Animated, {
-  Easing,
-  cancelAnimation,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { act } from '../actions';
 import { Backdrop } from '../components/Backdrop';
 import { Icon } from '../components/Icon';
@@ -82,6 +75,7 @@ const styles = StyleSheet.create({
   marker: {
     position: 'absolute',
     top: -1,
+    width: 28,
     height: 2,
     alignSelf: 'center',
   },
@@ -107,7 +101,7 @@ const styles = StyleSheet.create({
 /** t(k) (L5140) */
 const t = (lang: 'en' | 'hi', k: I18nKey): string => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
 
-function Face({ tab, color, label }: { tab: TabId; color: string; label: string }): React.JSX.Element {
+const Face = React.memo(function FaceImpl({ tab, color, label }: { tab: TabId; color: string; label: string }): React.JSX.Element {
   return (
     <>
       <Icon name={TAB_ICON[tab]} size={21} strokeWidth={1.5} color={color} />
@@ -116,19 +110,19 @@ function Face({ tab, color, label }: { tab: TabId; color: string; label: string 
       </Txt>
     </>
   );
-}
+});
 
-function NavButton({ tab, colorOff, colorOn, marker }: { tab: TabId; colorOff: string; colorOn: string; marker: string }): React.JSX.Element {
+const NavButton = React.memo(function NavButtonImpl({ tab, colorOff, colorOn, marker }: { tab: TabId; colorOff: string; colorOn: string; marker: string }): React.JSX.Element {
   const on = useStore(s => s.tab === tab);
   const lang = useStore(s => s.lang);
   const label = t(lang, tab);
   // `transition: color .2s` (ease): the `.on` colour fades in over the base colour
   const mix = useTransition(on ? 1 : 0, durations.navColor, easeCss);
-  // ::before width 0 -> 28px, .3s var(--ease)
-  const w = useTransition(on ? 28 : 0, durations.navBar);
+  // ::before width 28px scaled 0 -> 1, .3s var(--ease) (GPU transform, zero Yoga layout)
+  const w = useTransition(on ? 1 : 0, durations.navBar);
   const onStyle = useAnimatedStyle(() => ({ opacity: mix.value }));
   const offStyle = useAnimatedStyle(() => ({ opacity: 1 - mix.value }));
-  const markerStyle = useAnimatedStyle(() => ({ width: w.value }));
+  const markerStyle = useAnimatedStyle(() => ({ transform: [{ scaleX: w.value }], opacity: w.value }));
   return (
     <Pressable
       style={styles.button}
@@ -148,28 +142,15 @@ function NavButton({ tab, colorOff, colorOn, marker }: { tab: TabId; colorOff: s
       </View>
     </Pressable>
   );
-}
+});
 
 /** .nav::after on the pro and ultimate themes (L10671-L10672). */
 function PlanLine({ a, b }: { a: string; b: string }): React.JSX.Element {
   const { w } = useAppSize();
-  const x = useSharedValue(0);
-  // background-size 200% -> one tile is 2w wide and repeats; plLine moves background-position from
-  // 0 to -200%, which shifts the image by +2w (one full tile) every 4 s, linearly, forever.
-  useEffect(() => {
-    x.value = 0;
-    x.value = withRepeat(withTiming(1, { duration: 4000, easing: Easing.linear }), -1, false);
-    return () => cancelAnimation(x);
-  }, [x, w]);
-  const tile = 2 * w;
-  const move = useAnimatedStyle(() => ({ transform: [{ translateX: -tile + x.value * tile }] }));
   const gradient = `linear-gradient(90deg, transparent, ${a}, ${b}, ${a}, transparent)`;
   return (
     <View style={styles.line} pointerEvents="none">
-      <Animated.View style={[styles.lineStrip, { width: 2 * tile }, move]}>
-        <View style={[styles.lineTile, { width: tile, backgroundImage: gradient }]} />
-        <View style={[styles.lineTile, { width: tile, backgroundImage: gradient }]} />
-      </Animated.View>
+      <View style={[styles.lineTile, { width: w, backgroundImage: gradient }]} />
     </View>
   );
 }

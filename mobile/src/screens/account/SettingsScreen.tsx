@@ -1,12 +1,15 @@
 // Source: PrepAssist.html L7538-L7546 (VIEWS.settings), L7620-L7625 (A.meTog)
 // Source: PrepAssist.html L3326-L3336 (.me-grp, .me-card, .me-ri, .st-row), L3340 (.me-val), L3589-L3592 (.st-*), L9330-L9332 (ds-handoff .me-ri)
 // Computed from reference/android/view-settings. Private copies of .me-grp/.me-card/.me-ri/.st-row.
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
+import { clearOfflineAppCache, formatCacheBytes } from '../../services/accountHelpers';
+import { getCacheSizeBytes } from '../../services/cacheManager';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
 import type { Me } from '../../store/slices/account';
 import { font, Txt } from '../../theme';
@@ -154,6 +157,33 @@ function StRow({
 
 function SettingsScreen(): React.JSX.Element {
   const me = useStore(st => st.me);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const [clearedCache, setClearedCache] = useState(false);
+  const [cacheBytes, setCacheBytes] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!live) return;
+    let alive = true;
+    getCacheSizeBytes()
+      .then(bytes => {
+        if (alive) setCacheBytes(bytes);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [live]);
+
+  const cacheLabel = live
+    ? clearedCache
+      ? '0 MB'
+      : cacheBytes === null
+        ? '0 MB'
+        : formatCacheBytes(cacheBytes)
+    : clearedCache
+      ? '0 MB'
+      : '312 MB';
+
   return (
     <View style={ME.page}>
       {GROUPS.map(([h, rows]) => (
@@ -166,7 +196,14 @@ function SettingsScreen(): React.JSX.Element {
             {h === 'Data & storage' ? (
               <Pressable
                 style={[s.row, s.next]}
-                onPress={() => act('toast:Cleared · 312 MB freed')}
+                onPress={() => {
+                  clearOfflineAppCache('screen')
+                    .then(() => {
+                      setClearedCache(true);
+                      setCacheBytes(0);
+                    })
+                    .catch(() => {});
+                }}
                 testID="settings.clear"
               >
                 <MeRi icon="trash" c="#0E9A8A" />
@@ -174,7 +211,7 @@ function SettingsScreen(): React.JSX.Element {
                   <Txt style={s.b}>Clear downloads</Txt>
                   <Txt style={s.small}>Offline lectures and cached PDFs</Txt>
                 </View>
-                <Txt style={s.val}>312 MB</Txt>
+                <Txt style={s.val}>{cacheLabel}</Txt>
               </Pressable>
             ) : null}
           </View>

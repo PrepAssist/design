@@ -7,13 +7,23 @@
 //              ruled background every 28px at position 14px (pages/RuledLines.tsx), pre-wrap, scrolls
 //   .eyebrow   margin 18px 0 8px (inline); chips row: wrap, gap 8px
 // The input and textarea are uncontrolled, like the HTML's (their text lives only in the element).
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { act } from '../../actions';
 import { Chip, Eyebrow, Icon, pageHeaderActStyle, Tag } from '../../components';
 import { NOTES, SUBJ } from '../../data';
+import { toast, openSheet } from '../../navigation/nav';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
+import { notesGenerateAPI } from '../../services/api';
+import { getLiveCloudNotesMap, getRawCloudNoteContent } from '../../services/bootstrap';
+import { saveCloudNote, updateCloudNote } from '../../services/cloud_notes';
+import { CREDIT_COSTS, deductCredit, refundCredit } from '../../services/credits';
+import { saveUserFlashcard } from '../../services/flashcards';
+import { extractUPSCKeywords, recordUserKeywordAttendance } from '../../services/keywords';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
+import { getS } from '../../store';
 import { cssColor, font, fontPx, palettes, useTheme } from '../../theme';
+import { ProcBox } from '../practice/parts/Proc';
 import { pageStyles, swatchFix } from './pages/PageParts';
 import { RuledLines } from './pages/RuledLines';
 
@@ -48,13 +58,82 @@ const styles = StyleSheet.create({
   },
   eyebrow: { marginTop: 18, marginBottom: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  procMt: { marginTop: 14 },
 });
 
-const noteOf = (id: string | undefined) => NOTES.find(x => x.id === id) ?? { s: 'polity', t: '', b: '' };
+function noteOf(id: string | undefined): { id?: string; s: string; t: string; b: string } {
+  if (!id || id === 'new') return { s: 'polity', t: '', b: '' };
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveContent = getRawCloudNoteContent(id);
+  const rawCloud = getLiveCloudNotesMap()[id];
+  const storeMatch = getS().NOTES.find(x => x.id === id);
+  if (liveContent || rawCloud || storeMatch) {
+    const rawSubj = (rawCloud?.subject || storeMatch?.s || 'polity').toLowerCase();
+    const validSubj = rawSubj in SUBJ ? rawSubj : 'polity';
+    return {
+      id,
+      s: validSubj,
+      t: rawCloud?.title || storeMatch?.t || 'Study Note',
+      b: liveContent || storeMatch?.b || '',
+    };
+  }
+  if (!live) {
+    const staticMatch = NOTES.find(x => x.id === id);
+    if (staticMatch) return staticMatch;
+  }
+  return { id: live ? id : undefined, s: 'polity', t: '', b: '' };
+}
+
+const noteDraft: { id?: string; title: string; body: string; subject: string } = {
+  id: undefined,
+  title: '',
+  body: '',
+  subject: 'Polity',
+};
 
 function NoteAction(): React.JSX.Element {
   return (
-    <Pressable style={pageHeaderActStyle} onPress={() => act('toast:Note saved & synced')} accessibilityRole="button" testID="note.save">
+    <Pressable
+      style={pageHeaderActStyle}
+      onPress={() => {
+        const uid = getCurrentUid();
+        if (!isLiveSession() || isDemoHarnessMode() || !uid) {
+          act('toast:Note saved & synced');
+          return;
+        }
+        const title = noteDraft.title.trim() || 'Untitled Study Note';
+        const content = noteDraft.body.trim();
+        if (!content) {
+          toast('Write something before saving', 'x');
+          return;
+        }
+        const editId = noteDraft.id && noteDraft.id !== 'new' ? noteDraft.id : undefined;
+        if (editId) {
+          updateCloudNote(editId, {
+            title,
+            content,
+            subject: noteDraft.subject,
+          })
+            .then(() => toast('Note updated & synced to Cloud', 'check'))
+            .catch(err => toast(toFriendlyError(err), 'x'));
+        } else {
+          saveCloudNote({
+            userId: uid,
+            title,
+            content,
+            subject: noteDraft.subject,
+            categoryType: 'core',
+            type: 'text',
+          })
+            .then(createdId => {
+              if (createdId) noteDraft.id = createdId;
+              toast('Note saved & synced to Cloud', 'check');
+            })
+            .catch(err => toast(toFriendlyError(err), 'x'));
+        }
+      }}
+      accessibilityRole="button"
+      testID="note.save">
       <Icon name="check" />
     </Pressable>
   );
@@ -62,17 +141,48 @@ function NoteAction(): React.JSX.Element {
 
 function NoteScreen({ arg }: ViewProps): React.JSX.Element {
   const t = useTheme();
+  const live = isLiveSession() && !isDemoHarnessMode();
   const n = noteOf(arg);
+  const initialTitle = n.t;
+  const initialBody = !live && arg === 'n1' ? N1_TEXT : n.b;
+  const [titleVal, setTitleVal] = useState(initialTitle);
+  const [bodyVal, setBodyVal] = useState(initialBody);
+  const [aiBusy, setAiBusy] = useState(false);
+  useEffect(() => {
+    noteDraft.id = n.id;
+    noteDraft.title = initialTitle;
+    noteDraft.subject = SUBJ[n.s].n;
+    setTitleVal(initialTitle);
+    setBodyVal(initialBody);
+  }, [arg, n.id, initialTitle, initialBody, n.s]);
+  useEffect(() => {
+    noteDraft.body = bodyVal;
+  }, [bodyVal]);
+
   return (
     <View style={pageStyles.sec}>
       <Tag color={cssColor(SUBJ[n.s].c, t)} swatch swatchStyle={swatchFix}>{`${SUBJ[n.s].n} · linked to syllabus`}</Tag>
-      <TextInput allowFontScaling={false} defaultValue={n.t} placeholder="Title" style={styles.title} testID="note.title" />
+      <TextInput
+        allowFontScaling={false}
+        value={titleVal}
+        onChangeText={v => {
+          setTitleVal(v);
+          noteDraft.title = v;
+        }}
+        placeholder="Title"
+        style={styles.title}
+        testID="note.title"
+      />
       <View style={styles.taBox}>
         <RuledLines period={28} pos={14} height={200} radius={5} />
         <TextInput
           allowFontScaling={false}
           multiline
-          defaultValue={arg === 'n1' ? N1_TEXT : n.b}
+          value={bodyVal}
+          onChangeText={v => {
+            setBodyVal(v);
+            noteDraft.body = v;
+          }}
           placeholder="Start writing…"
           style={styles.ta}
           testID="note.body"
@@ -80,11 +190,108 @@ function NoteScreen({ arg }: ViewProps): React.JSX.Element {
       </View>
       <Eyebrow style={styles.eyebrow}>With PrepAssist AI</Eyebrow>
       <View style={styles.chips}>
-        <Chip icon="spark" label="Summarise" onPress={() => act('toast:Summary added at the top')} />
-        <Chip icon="layers" label="Make flashcards" onPress={() => act('toast:6 flashcards created from this note')} />
-        <Chip icon="mindmap" label="Mindmap" onPress={() => act('push:mindmap')} />
-        <Chip icon="target" label="Link to syllabus" onPress={() => act('toast:Linked to GS II › Fundamental Rights')} />
+        <Chip
+          icon="spark"
+          label={aiBusy ? 'Summarising…' : 'Summarise'}
+          onPress={() => {
+            if (aiBusy) return;
+            const uid = getCurrentUid();
+            if (!live || !uid) {
+              act('toast:Summary added at the top');
+              return;
+            }
+            const cleanTitle = noteDraft.title.trim();
+            const cleanBody = noteDraft.body.trim();
+            if (!cleanTitle && !cleanBody) {
+              toast('Write a title or note text before summarising', 'x');
+              return;
+            }
+            setAiBusy(true);
+            toast('Summarising note…', 'spark');
+            let charged = false;
+            deductCredit(uid, CREDIT_COSTS.aiNoteGen, `AI Note Summary · ${cleanTitle || noteDraft.subject}`)
+              .then(() => {
+                charged = true;
+                return notesGenerateAPI(
+                  `Summarise for UPSC revision:\n${cleanTitle}\n${cleanBody}`,
+                  noteDraft.subject,
+                );
+              })
+              .then(res => {
+                const generated = (res.text || '').trim();
+                if (!generated) {
+                  throw new Error('AI returned an empty summary. Please try again.');
+                }
+                const nextText = `Summary: ${generated.slice(0, 320)}${noteDraft.body ? `\n\n${noteDraft.body}` : ''}`;
+                noteDraft.body = nextText;
+                setBodyVal(nextText);
+                toast('Summary added at the top', 'spark');
+              })
+              .catch(err => {
+                const msg = err instanceof Error ? err.message : '';
+                if (msg.includes('INSUFFICIENT_CREDITS')) {
+                  openSheet('lowCredits');
+                } else {
+                  if (charged) {
+                    refundCredit(uid, CREDIT_COSTS.aiNoteGen, 'AI note summary failed').catch(() => {});
+                  }
+                  toast(toFriendlyError(err), 'x');
+                }
+              })
+              .finally(() => {
+                setAiBusy(false);
+              });
+          }}
+        />
+        <Chip
+          icon="layers"
+          label="Make flashcards"
+          onPress={() => {
+            const uid = getCurrentUid();
+            if (!live || !uid) {
+              act('toast:6 flashcards created from this note');
+              return;
+            }
+            if (!noteDraft.title.trim() && !noteDraft.body.trim()) {
+              toast('Write a title or note text first', 'x');
+              return;
+            }
+            saveUserFlashcard(uid, {
+              topic: noteDraft.subject,
+              frontText: noteDraft.title.trim() || 'Quick Revision Note',
+              backText: noteDraft.body.trim().slice(0, 400) || noteDraft.title.trim(),
+            })
+              .then(() => toast('Flashcard created & synced to Home deck', 'layers'))
+              .catch(err => toast(toFriendlyError(err), 'x'));
+          }}
+        />
+        <Chip icon="mindmap" label="Mindmap" onPress={() => act('push:mindmap', noteDraft.title || initialTitle)} />
+        <Chip
+          icon="target"
+          label="Link to syllabus"
+          onPress={() => {
+            const uid = getCurrentUid();
+            if (!live || !uid) {
+              act('toast:Linked to GS II › Fundamental Rights');
+              return;
+            }
+            const kws = extractUPSCKeywords(`${noteDraft.title} ${noteDraft.body}`, noteDraft.subject);
+            const first = kws[0] || noteDraft.subject;
+            recordUserKeywordAttendance(uid, kws.length ? kws : [first], 'prelims')
+              .then(() => toast(`Linked to ${first}`, 'target'))
+              .catch(() => toast(`Linked to ${noteDraft.subject}`, 'target'));
+          }}
+        />
       </View>
+      {aiBusy ? (
+        <View style={styles.procMt} testID="note.aiBusy">
+          <ProcBox
+            title="Generating UPSC note summary…"
+            steps={['Validating note context', 'Synthesizing crisp revision summary']}
+            done={1}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

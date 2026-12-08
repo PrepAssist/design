@@ -13,9 +13,21 @@ import {
   toast,
 } from '../navigation/nav';
 import { isSheetKey, isStage, isTab, REGISTRY_SHEET_KEYS } from '../navigation/routes';
+import { isDemoHarnessMode, isLiveSession } from '../services/session';
 import { getS } from '../store';
 import { resetTabScroll } from '../shell/tabScroll';
 import type { CrossFns, Handler, HandlerMap } from './types';
+
+const isProfileLocked = (): boolean =>
+  isLiveSession() && !isDemoHarnessMode() && Boolean((getS().me as { profileIncomplete?: boolean }).profileIncomplete);
+
+const guardProfileLock = (): boolean => {
+  if (!isProfileLocked()) return false;
+  toast('Complete your profile first', 'x');
+  const sh = getS().sheet;
+  if (sh.key !== 'account' || !sh.on) openSheet('account');
+  return true;
+};
 
 /** Filled by actions/index.ts (base cannot import the area files: they import base's helpers). */
 let call: (verb: string, arg?: string) => void = () => {};
@@ -31,6 +43,7 @@ export function bindBase(act: (verb: string, arg?: string) => void, crossFns: Pa
  * dead code and are not ported. An id that is not in the map does nothing (TypeError in the HTML).
  */
 const openTool: Handler = id => {
+  if (guardProfileLock()) return;
   closeSheet();
   if (id === 'mentor') {
     setTimeout(() => fns.openMentor?.(), 250);
@@ -45,6 +58,7 @@ const openTool: Handler = id => {
 
 /** A.jump (L6971-L6983): the location.hash start and the desktop jump panel. Unknown targets end on the current tab. */
 const jump: Handler = x => {
+  if (x !== 'auth' && guardProfileLock()) return;
   closeSheet();
   if (x !== undefined && isStage(x) && x !== 'app') {
     go(x);
@@ -93,6 +107,7 @@ export const handlers: HandlerMap = {
 
   /** L6993: closeSheet(); setTab(x); scrollTop = 0. A value that is not a tab does nothing useful in the HTML either (it throws on the missing pane). */
   tab: x => {
+    if (guardProfileLock()) return;
     closeSheet();
     if (x === undefined || !isTab(x)) return;
     setTab(x);
@@ -105,6 +120,7 @@ export const handlers: HandlerMap = {
    * not at index 0 (`i > 0`), so 'legal:terms' -> push('legal', 'terms') and ':x' -> push(':x').
    */
   push: x => {
+    if (guardProfileLock()) return;
     if (x === 'note:new') {
       call('ntNew');
       return;
@@ -116,13 +132,17 @@ export const handlers: HandlerMap = {
     else pushRaw(x);
   },
 
-  back: () => back(),
+  back: () => {
+    if (guardProfileLock()) return;
+    back();
+  },
 
   tool: openTool,
 
   /** L7014: openSheet(SHEETS[k](), ['allTools'].includes(k)). Only SHEETS keys; anything else does nothing. */
   sheet: k => {
     if (k === undefined || !isSheetKey(k) || !(REGISTRY_SHEET_KEYS as readonly string[]).includes(k)) return;
+    if (k !== 'account' && guardProfileLock()) return;
     openSheet(k, { tall: k === 'allTools' });
   },
 
@@ -139,6 +159,27 @@ export const handlers: HandlerMap = {
   chipToggle: (_x, el) => (el as ActEl | undefined)?.toggle?.(),
   chipOne: (_x, el) => (el as ActEl | undefined)?.select?.(),
 };
+
+/** Interactive tool launcher routes (add/create/test surfaces rather than static sample items). */
+const INTERACTIVE_TOOL_ACTIONS: Record<string, string> = {
+  courses: 'tab:learn',
+  xray: 'push:xrayhome',
+  mindmap: 'push:mindmaps',
+  notes: 'push:tracker',
+  engine: 'push:engine',
+  tests: 'push:testquiz',
+  mains: 'push:mains',
+  answerbank: 'push:answerbank',
+  calendar: 'push:calendar',
+  cloud: 'push:cloud',
+  querydb: 'push:querydb',
+  mentor: 'tool:mentor',
+};
+
+/** Resolve a tool launcher ID to its interactive creation/testing action target. */
+export function resolveInteractiveToolAction(id: string): string {
+  return INTERACTIVE_TOOL_ACTIONS[id] ?? `tool:${id}`;
+}
 
 /** What a component can pass as `el` to act() for the handlers that only touch the clicked element. */
 export interface ActEl {

@@ -23,6 +23,42 @@ import { FOLDERS, NT, OPTIONALS } from '../../data/tracker';
 import type { NtValueItem } from '../../data/tracker';
 import { XSC } from '../../data/xray';
 import type { XscItem } from '../../data/xray';
+import type { UserKeywordAttendance } from '../../services/keywords';
+
+export interface VaultChatMessage {
+  id: string;
+  documentId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: number;
+}
+
+export interface PdfRangeDraft {
+  uri: string;
+  name: string;
+  size: number;
+  mimeType?: string;
+  subject?: string;
+  pageRange: string;
+}
+
+export interface SplitResultState {
+  documentName: string;
+  notes: Array<{
+    id: string;
+    subject: string;
+    title: string;
+    snippet?: string;
+  }>;
+}
+
+export interface X4StagedFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: 'cam' | 'img';
+}
 
 /** S.x4 (L9854) with the fields the handlers add (mcq answers, busy upload, scroll lock). */
 export interface X4State extends Omit<StateX4, 'mcq' | 'busy'> {
@@ -30,6 +66,8 @@ export interface X4State extends Omit<StateX4, 'mcq' | 'busy'> {
   mcq: Record<string, number | 'r'>;
   /** x4Up in progress (L10025): kind, the running row (-1 = none yet), rows done, percent */
   busy: { kind: string; run: number; done: number; pc: number } | null;
+  /** Staged camera/gallery image ready for review before spending credits */
+  staged?: X4StagedFile | null;
   /** x4ScrollTo sets it for 700 ms so the scroll spy does not move `cur` (L9958) */
   lock?: boolean;
   /** --dx of the tab body animation (L10042): 14 forward, -14 back */
@@ -55,6 +93,9 @@ export interface NnDraft {
   img: number;
   file: string;
   busy: boolean;
+  pages?: number;
+  prog?: number;
+  status?: string;
 }
 
 export interface LibrarySlice {
@@ -93,9 +134,11 @@ export interface LibrarySlice {
   /** S.nn (created L10615): the New note sheet's draft. */
   nn: NnDraft | undefined;
   /** The merge running in the Note Updates sheet (A.ntMerge L10598-L10609 writes it into #ntUpB). */
-  ntMerge: { id: string; phase: 'proc' | 'done'; steps: string[]; c: number; pts: string[] } | null;
+  ntMerge: { id: string; phase: 'proc' | 'done'; steps: string[]; c: number; pts: string[]; targets?: Array<{ title: string; source: string }> } | null;
   /** Bumped when the Note Updates sheet is rebuilt in place (A.ntIgn L10596). */
   ntUpsGen: number;
+  /** Progress state while splitting a PDF into subject notes (`nsSplitGo`). */
+  ntSplitBusy: { prog: number; label: string } | null;
 
   // Data constants that handlers change (seed copies; replace, never mutate the generated modules).
   /** NOTES (L5205): A.vlDelGo splices a note out of the vault (L8190). A copy owned here; the study screens read data/notes. */
@@ -110,6 +153,25 @@ export interface LibrarySlice {
   OPTIONALS: readonly string[];
   /** NT (tracker.ts): notes per folder key; notesOf creates keys (L10442), ntSave/ntMerge change rows. */
   NT: Readonly<Record<string, readonly NtNote[]>>;
+
+  /** Active cloud note ID open in per-document VaultChatScreen. */
+  vaultChatNoteId: string | null;
+  /** Per-document Vault chat transcripts keyed by cloud note / document ID. */
+  vaultChatMessages: Record<string, VaultChatMessage[]>;
+  /** Draft PDF file and page range for X-Ray PdfRangeSheet. */
+  pdfRangeDraft: PdfRangeDraft | null;
+  /** Result payload from multi-subject PDF split extraction. */
+  splitResult: SplitResultState | null;
+  /** Selected note IDs when bulk selection mode is active on FolderScreen. */
+  bulkSelectedIds: string[];
+  /** Whether bulk selection mode is active on FolderScreen. */
+  bulkMode: boolean;
+  /** Last-viewed timestamp per subject folder for unread update badges. */
+  subjectViewedAt: Record<string, number>;
+  /** Live 4-channel UPSC syllabus keyword attendance map keyed by slug/title. */
+  attMap: Record<string, UserKeywordAttendance>;
+  /** Whether the RAG History Drawer is open on QuerydbScreen. */
+  ragHistoryDrawerOpen: boolean;
 }
 
 export function createLibrarySlice(seed: InitialState): LibrarySlice {
@@ -133,6 +195,7 @@ export function createLibrarySlice(seed: InitialState): LibrarySlice {
     nn: undefined,
     ntMerge: null,
     ntUpsGen: 0,
+    ntSplitBusy: null,
     NOTES: [...NOTES],
     DOCS: [...DOCS],
     FOLDERS: [...FOLDERS],
@@ -141,5 +204,14 @@ export function createLibrarySlice(seed: InitialState): LibrarySlice {
     NT: Object.fromEntries(
       Object.entries(NT).map(([k, list]) => [k, list.map((n): NtNote => ({ ...n, ts: n.ts.sample, merged: null }))]),
     ),
+    vaultChatNoteId: null,
+    vaultChatMessages: {},
+    pdfRangeDraft: null,
+    splitResult: null,
+    bulkSelectedIds: [],
+    bulkMode: false,
+    subjectViewedAt: {},
+    attMap: {},
+    ragHistoryDrawerOpen: false,
   };
 }

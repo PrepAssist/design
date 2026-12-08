@@ -9,7 +9,7 @@
 import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
-import Animated, { Easing, interpolateColor, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, cancelAnimation, interpolateColor, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { Icon } from '../../../components';
 import { easeCss, useTransition } from '../../../shell/anim';
 import { font, Txt } from '../../../theme';
@@ -29,6 +29,7 @@ export function BySpin(): React.JSX.Element {
   const r = useSharedValue(0);
   useEffect(() => {
     r.value = withRepeat(withTiming(1, { duration: 800, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(r);
   }, [r]);
   const a = useAnimatedStyle(() => ({ transform: [{ rotate: `${r.value * 360}deg` }] }));
   return <Animated.View style={[s.spin, a]} />;

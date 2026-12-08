@@ -11,9 +11,10 @@
 //   .x4s-tabs   margin-top 14, padding 0 16 12, gap 4, scrolls sideways; button 32 high, padding 0 13, pill
 //   .x4s-body   margin 0 10, radius 22 22 0 0, white, padding 20 18 22, scrolls; .x4c animates in (x4In .3s var(--ease))
 //   .x4s-f      margin 0 10, padding 10 16 12, border-top 1px #EEF1F5, gap 8; .nv 44 high radius 14, 13.5px 700
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import type { StyleProp, TextStyle } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { act } from '../../actions';
 import { Icon, SheetGrab } from '../../components';
 import { NCOL, RIC, TABS } from '../../data';
@@ -22,6 +23,7 @@ import type { IconName } from '../../icons/iconPaths.generated';
 import type { SheetProps } from '../../navigation/routes';
 import { alpha, mix } from '../../screens/library/mix';
 import { insText, scanBy } from '../../screens/library/xray/x4';
+import { isInsightLoading, subscribeInsightLoading } from '../../screens/library/xray/x4Actions';
 import { useStore } from '../../store';
 import type { X4State } from '../../store/slices/library';
 import { EASE, font, Txt } from '../../theme';
@@ -39,20 +41,126 @@ function X4In({ dx, children }: { dx: number; children: React.ReactNode }): Reac
   return <Animated.View style={anim}>{children}</Animated.View>;
 }
 
-function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: X4State; tc: string }): React.JSX.Element {
-  const I = sc.ins[i];
+function Spin({ c }: { c: string }): React.JSX.Element {
+  const r = useSharedValue(0);
+  useEffect(() => {
+    r.value = withRepeat(withTiming(360, { duration: 800, easing: Easing.linear }), -1);
+  }, [r]);
+  const anim = useAnimatedStyle(() => ({ transform: [{ rotate: `${r.value}deg` }] }));
+  return <Animated.View style={[s.spin, { borderTopColor: c }, anim]} />;
+}
+
+/** Tokenizes inline Markdown (**bold**, *italic*, _italic_, `code`) into `<Txt>` nodes. */
+function renderInlineMd(text: string, baseStyle?: StyleProp<TextStyle>): React.ReactNode {
+  if (!text) return '';
+  const cleaned = text
+    .replace(/<<<YELLOW_START_\d+>>>/g, '')
+    .replace(/<<<YELLOW_END>>>/g, '')
+    .replace(/<<<BLUE_START_[^>]+>>>/g, '')
+    .replace(/<<<BLUE_END>>>/g, '')
+    .replace(/^[\s]*[*\-•]\s+/gm, '')
+    .replace(/(\s+)[*\-•]\s+\*\*/g, '$1**');
+
+  const tokenRegex = /(\*\*[^\n*]+\*\*|\*[^\n*]+\*|_[^\n_]+_|`[^\n`]+`)/g;
+  if (!tokenRegex.test(cleaned)) {
+    return cleaned.replace(/\*\*/g, '');
+  }
+  tokenRegex.lastIndex = 0;
+  const parts = cleaned.split(tokenRegex).filter(Boolean);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
+      return (
+        <Txt key={idx} style={[baseStyle, s.mdBold]}>
+          {part.slice(2, -2)}
+        </Txt>
+      );
+    }
+    if (
+      ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_'))) &&
+      part.length >= 2
+    ) {
+      return (
+        <Txt key={idx} style={[baseStyle, s.mdItalic]}>
+          {part.slice(1, -1)}
+        </Txt>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <Txt key={idx} style={[baseStyle, s.mdCode]}>
+          {part.slice(1, -1)}
+        </Txt>
+      );
+    }
+    return (
+      <Txt key={idx} style={baseStyle}>
+        {part.replace(/\*\*/g, '').replace(/(^|\s)\*(?!\S)/g, '$1')}
+      </Txt>
+    );
+  });
+}
+
+function staticHeadingForSub(subKey: string): string {
+  const s = (subKey || '').toLowerCase();
+  if (s === 'polity') return 'Constitutional Evolution & Static Linkages';
+  if (s === 'eco' || s === 'economy') return 'Economic Background & Static Linkages';
+  if (s === 'geo' || s === 'geography') return 'Geographical Context & Static Linkages';
+  if (s === 'env' || s === 'environment') return 'Environmental Context & Static Linkages';
+  if (s === 'snt' || s === 'science') return 'Scientific Background & Static Linkages';
+  return 'Historical Evolution & Static Linkages';
+}
+
+function TabBody({
+  sc,
+  i,
+  t,
+  x4,
+  tc,
+  loading,
+}: {
+  sc: XscItem;
+  i: number;
+  t: number;
+  x4: X4State;
+  tc: string;
+  loading: boolean;
+}): React.JSX.Element {
+  const I = sc.ins?.[i] ?? sc.ins?.[0];
+  const loadingBanner = loading ? (
+    <View style={[s.genBox, { borderColor: mix(tc, 22, '#DCE4EE'), backgroundColor: mix(tc, 7, '#F7F9FB') }]} testID="xrayInsight.loading">
+      <Spin c={tc} />
+      <View style={s.genD}>
+        <Txt style={s.genB}>Synthesizing 5-layer UPSC insight…</Txt>
+        <Txt style={s.genSmall}>Retrieving static linkages, MCQs & references</Txt>
+      </View>
+    </View>
+  ) : null;
+
+  if (!I) {
+    return (
+      <View>
+        {loadingBanner}
+        {!loading ? <Txt style={s.lead}>No insight details available for this scan yet.</Txt> : null}
+      </View>
+    );
+  }
+  const pts = Array.isArray(I.pts) ? I.pts : [];
+  const links = Array.isArray(I.links) ? I.links : [];
+  const caList = Array.isArray(I.ca) ? I.ca : [];
+  const refList = Array.isArray(I.refs) ? I.refs : [];
   if (t === 0) {
     return (
       <View>
-        <Txt style={s.lead}>{I.ctx}</Txt>
+        {loadingBanner}
+        <Txt style={s.lead}>{renderInlineMd(I.ctx || 'Insight', s.lead)}</Txt>
         <Txt style={[s.h6, { color: tc }]}>Key takeaways</Txt>
         <View>
-          {I.pts.map((p, k) => (
+          {pts.map((p, k) => (
             <View key={k} style={[s.pt, k > 0 && { borderTopWidth: 1, borderTopColor: mix(tc, 10, '#EEF2F6') }]}>
               <View style={[s.ptN, { backgroundColor: tc }]}>
                 <Txt style={s.ptNTx}>{k + 1}</Txt>
               </View>
-              <Txt style={s.ptTx}>{p}</Txt>
+              <Txt style={s.ptTx}>{renderInlineMd(p, s.ptTx)}</Txt>
             </View>
           ))}
         </View>
@@ -62,15 +170,17 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
   if (t === 1) {
     return (
       <View>
+        {loadingBanner}
+        <Txt style={[s.h6, { color: tc, marginTop: 0 }]}>{staticHeadingForSub(sc.s)}</Txt>
         <View style={s.links}>
-          {I.links.map((l, k) => (
+          {links.map((l, k) => (
             <View key={k} style={[s.link, { backgroundColor: mix(tc, 10, '#FFFFFF') }]}>
               <Icon name="link" size={13} color={mix(tc, 85, '#000000')} />
               <Txt style={[s.linkTx, { color: mix(tc, 85, '#000000') }]}>{l}</Txt>
             </View>
           ))}
         </View>
-        <Txt style={s.lead}>{I.st}</Txt>
+        <Txt style={s.lead}>{renderInlineMd(I.st || '', s.lead)}</Txt>
         <View style={[s.tip, { borderTopColor: mix(tc, 12, '#EEF2F6') }]}>
           <Icon name="pen" size={17} color="#E8890C" />
           <Txt style={s.tipTx}>Quote one of these links in your Mains answer to show static–current integration.</Txt>
@@ -79,19 +189,23 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
     );
   }
   if (t === 2) {
-    const m = I.mcq;
+    const m = I.mcq ?? { q: 'Question unavailable.', st: [], o: [], a: 0, ex: '' };
+    const stList = Array.isArray(m.st) ? m.st : [];
+    const opts = Array.isArray(m.o) ? m.o : [];
+    const ansIdx = typeof m.a === 'number' && m.a >= 0 && m.a < opts.length ? m.a : 0;
     const v = x4.mcq[sc.id + ':' + i];
     const done = v !== undefined;
     return (
       <View>
-        <Txt style={s.q}>{m.q}</Txt>
-        {m.st.length ? (
+        {loadingBanner}
+        <Txt style={s.q}>{renderInlineMd(m.q, s.q)}</Txt>
+        {stList.length ? (
           <>
             <View style={s.st}>
-              {m.st.map((x, k) => (
+              {stList.map((x, k) => (
                 <View key={k} style={[s.stLi, k > 0 && s.stLiN]}>
                   <Txt style={s.stMark}>{`${k + 1}.`}</Txt>
-                  <Txt style={s.stTx}>{x}</Txt>
+                  <Txt style={s.stTx}>{renderInlineMd(x, s.stTx)}</Txt>
                 </View>
               ))}
             </View>
@@ -99,8 +213,8 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
           </>
         ) : null}
         <View style={s.opts}>
-          {m.o.map((o, k) => {
-            const c = done ? (k === m.a ? 'ok' : k === v ? 'bad' : 'dim') : '';
+          {opts.map((o, k) => {
+            const c = done ? (k === ansIdx ? 'ok' : k === v ? 'bad' : 'dim') : '';
             return (
               <Pressable
                 key={k}
@@ -109,9 +223,9 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
                 onPress={() => act('x4Mcq', String(k))}
                 testID={`xrayInsight.opt.${k}`}>
                 <View style={[s.oL, c === 'ok' && s.oLOk, c === 'bad' && s.oLBad]}>
-                  <Txt style={[s.oLTx, (c === 'ok' || c === 'bad') && s.oLTxOn]}>{L[k]}</Txt>
+                  <Txt style={[s.oLTx, (c === 'ok' || c === 'bad') && s.oLTxOn]}>{L[k] ?? String(k + 1)}</Txt>
                 </View>
-                <Txt style={s.oB}>{o}</Txt>
+                <Txt style={s.oB}>{renderInlineMd(o, s.oB)}</Txt>
                 {c === 'ok' ? <Icon name="check" size={18} color="#2F8A4A" /> : c === 'bad' ? <Icon name="x" size={18} color="#D64545" /> : null}
               </Pressable>
             );
@@ -119,17 +233,17 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
         </View>
         {done ? (
           <>
-            <View style={[s.v, v === 'r' ? s.vRev : v === m.a ? s.vOk : s.vBad]}>
-              <View style={[s.vI, { backgroundColor: v === 'r' ? '#1B8AD3' : v === m.a ? '#2F8A4A' : '#D64545' }]}>
-                <Icon name={v === 'r' ? 'eye' : v === m.a ? 'check' : 'x'} size={15} strokeWidth={2.6} color="#FFFFFF" />
+            <View style={[s.v, v === 'r' ? s.vRev : v === ansIdx ? s.vOk : s.vBad]}>
+              <View style={[s.vI, { backgroundColor: v === 'r' ? '#1B8AD3' : v === ansIdx ? '#2F8A4A' : '#D64545' }]}>
+                <Icon name={v === 'r' ? 'eye' : v === ansIdx ? 'check' : 'x'} size={15} strokeWidth={2.6} color="#FFFFFF" />
               </View>
-              <Txt style={[s.vTx, { color: v === 'r' ? '#0F5E99' : v === m.a ? '#22703A' : '#A42A2A' }]}>
-                {v === 'r' ? 'Correct answer: (' + L[m.a] + ')' : v === m.a ? 'Correct — well done' : 'Not quite · correct answer (' + L[m.a] + ')'}
+              <Txt style={[s.vTx, { color: v === 'r' ? '#0F5E99' : v === ansIdx ? '#22703A' : '#A42A2A' }]}>
+                {v === 'r' ? 'Correct answer: (' + (L[ansIdx] ?? String(ansIdx + 1)) + ')' : v === ansIdx ? 'Correct — well done' : 'Not quite · correct answer (' + (L[ansIdx] ?? String(ansIdx + 1)) + ')'}
               </Txt>
             </View>
             <View style={s.ex}>
               <Txt style={s.exSmall}>Explanation</Txt>
-              <Txt style={s.exTx}>{m.ex}</Txt>
+              <Txt style={s.exTx}>{renderInlineMd(m.ex || '', s.exTx)}</Txt>
             </View>
             <View style={s.acts}>
               <Pressable style={s.act} onPress={() => act('x4McqReset')} testID="xrayInsight.retry">
@@ -153,42 +267,64 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
   }
   if (t === 3) {
     return (
-      <View style={s.news}>
-        <View style={s.newsLine} />
-        {I.ca.map(([d, src, x], k) => {
-          const nc = NCOL[src];
-          return (
-            <View key={k} style={s.nLi}>
-              <View style={[s.nDot, { boxShadow: `inset 0px 0px 0px 3px ${nc}` }]} />
-              <View style={s.nM}>
-                <Txt style={s.nSmall}>{d}</Txt>
-                <View style={[s.nEm, { backgroundColor: mix(nc, 12, '#FFFFFF') }]}>
-                  <Txt style={[s.nEmTx, { color: nc }]}>{src}</Txt>
+      <View>
+        {loadingBanner}
+        {caList.length > 0 ? (
+          <View style={s.news}>
+            <View style={s.newsLine} />
+            {caList.map((entry, k) => {
+              const d = entry[0] ?? '';
+              const src = entry[1] ?? 'Editorial';
+              const x = entry[2] ?? '';
+              const nc = NCOL[src] || '#1B8AD3';
+              return (
+                <View key={k} style={s.nLi}>
+                  <View style={[s.nDot, { boxShadow: `inset 0px 0px 0px 3px ${nc}` }]} />
+                  <View style={s.nM}>
+                    <Txt style={s.nSmall}>{d}</Txt>
+                    <View style={[s.nEm, { backgroundColor: mix(nc, 12, '#FFFFFF') }]}>
+                      <Txt style={[s.nEmTx, { color: nc }]}>{src}</Txt>
+                    </View>
+                  </View>
+                  <Txt style={s.nP}>{renderInlineMd(x, s.nP)}</Txt>
                 </View>
-              </View>
-              <Txt style={s.nP}>{x}</Txt>
-            </View>
-          );
-        })}
+              );
+            })}
+          </View>
+        ) : !loading ? (
+          <Txt style={s.lead}>No current affairs linkages found for this insight yet.</Txt>
+        ) : null}
       </View>
     );
   }
   return (
-    <View style={s.refs}>
-      {I.refs.map(([ty, x, m], k) => (
-        <View key={k} style={s.ref}>
-          <View style={s.refI}>
-            <Icon name={((RIC as unknown as Record<string, IconName>)[ty] || 'doc') as IconName} size={17} color="#2F8A4A" />
-          </View>
-          <View style={s.refD}>
-            <Txt style={s.refB}>{x}</Txt>
-            <Txt style={s.refSmall}>{m}</Txt>
-          </View>
-          <View style={s.refEm}>
-            <Txt style={s.refEmTx}>{ty}</Txt>
-          </View>
+    <View>
+      {loadingBanner}
+      {refList.length > 0 ? (
+        <View style={s.refs}>
+          {refList.map((entry, k) => {
+            const ty = entry[0] ?? 'Report';
+            const x = entry[1] ?? '';
+            const m = entry[2] ?? '';
+            return (
+              <View key={k} style={s.ref}>
+                <View style={s.refI}>
+                  <Icon name={((RIC as unknown as Record<string, IconName>)[ty] || 'doc') as IconName} size={17} color="#2F8A4A" />
+                </View>
+                <View style={s.refD}>
+                  <Txt style={s.refB}>{renderInlineMd(x, s.refB)}</Txt>
+                  <Txt style={s.refSmall}>{renderInlineMd(m, s.refSmall)}</Txt>
+                </View>
+                <View style={s.refEm}>
+                  <Txt style={s.refEmTx}>{ty}</Txt>
+                </View>
+              </View>
+            );
+          })}
         </View>
-      ))}
+      ) : !loading ? (
+        <Txt style={s.lead}>No references linked for this insight yet.</Txt>
+      ) : null}
     </View>
   );
 }
@@ -196,13 +332,20 @@ function TabBody({ sc, i, t, x4, tc }: { sc: XscItem; i: number; t: number; x4: 
 function XrayInsightSheet(_: SheetProps): React.JSX.Element {
   const x4 = useStore(st => st.x4);
   const list = useStore(st => st.XSC);
+  const [, setLoadingTick] = useState(0);
+  useEffect(() => subscribeInsightLoading(() => setLoadingTick(v => v + 1)), []);
+
   const sc = scanBy(x4.scan, list);
-  const i = x4.cur;
-  const t = x4.tab;
-  const n = sc.ins.length;
-  const tc = TABS[t][4];
-  const mk = x4.mcq[sc.id + ':' + i] !== undefined;
+  const n = sc?.ins?.length ?? 0;
+  const i = n > 0 ? Math.max(0, Math.min(n - 1, x4.cur)) : 0;
+  const loading = sc ? isInsightLoading(sc.id, i) : false;
+  const t = Math.max(0, Math.min(TABS.length - 1, x4.tab));
+  const tc = TABS[t]?.[4] ?? TABS[0][4];
+  const mk = sc ? x4.mcq[sc.id + ':' + i] !== undefined : false;
   const bg = `linear-gradient(180deg, ${mix(tc, 22, '#FFFFFF')} 0px, ${mix(tc, 9, '#FFFFFF')} 210px, #F7F8FA 300px)`;
+  if (!sc) {
+    return <View style={s.root} />;
+  }
   return (
     <View style={s.root}>
       <View style={[StyleSheet.absoluteFill, { backgroundImage: bg }]} />
@@ -229,7 +372,11 @@ function XrayInsightSheet(_: SheetProps): React.JSX.Element {
           </View>
         </View>
         <ScrollView style={s.q4} contentContainerStyle={s.q4c} showsVerticalScrollIndicator={false}>
-          <Txt style={s.q4Tx}>{`“${insText(sc, i)}”`}</Txt>
+          <Txt style={s.q4Tx}>
+            {'“'}
+            {renderInlineMd(insText(sc, i), s.q4Tx)}
+            {'”'}
+          </Txt>
         </ScrollView>
         <ScrollView horizontal style={s.tabs} contentContainerStyle={s.tabsC} showsHorizontalScrollIndicator={false}>
           {TABS.map((T, k) => {
@@ -253,23 +400,22 @@ function XrayInsightSheet(_: SheetProps): React.JSX.Element {
           })}
         </ScrollView>
         <ScrollView
-          key={`${sc.id}:${i}:${t}`}
           style={[s.body, { boxShadow: `0px -1px 0px 0px ${mix(tc, 14, '#E8ECF2')}, 0px -12px 24px -20px ${alpha(tc, 0.6)}` }]}
           contentContainerStyle={s.bodyC}
           showsVerticalScrollIndicator={false}
           testID="xrayInsight.body">
           <X4In dx={x4.dx ?? 14}>
-            <TabBody sc={sc} i={i} t={t} x4={x4} tc={tc} />
+            <TabBody sc={sc} i={i} t={t} x4={x4} tc={tc} loading={loading} />
           </X4In>
         </ScrollView>
         <View style={s.f}>
-          <Pressable style={[s.nv, { backgroundColor: mix(tc, 8, '#F1F4F8') }, i === 0 && s.nvOff]} disabled={i === 0} onPress={() => act('x4Step', '-1')} testID="xrayInsight.prev">
+          <Pressable style={[s.nv, { backgroundColor: mix(tc, 8, '#F1F4F8') }, (n === 0 || i <= 0) && s.nvOff]} disabled={n === 0 || i <= 0} onPress={() => act('x4Step', '-1')} testID="xrayInsight.prev">
             <Icon name="chevl" size={16} color="#14161C" />
             <Txt style={s.nvTx}>Previous</Txt>
           </Pressable>
           <Pressable
-            style={[s.nv, { backgroundColor: tc, boxShadow: `0px 10px 18px -12px ${tc}` }, i === n - 1 && s.nvOff]}
-            disabled={i === n - 1}
+            style={[s.nv, { backgroundColor: tc, boxShadow: `0px 10px 18px -12px ${tc}` }, (n === 0 || i >= n - 1) && s.nvOff]}
+            disabled={n === 0 || i >= n - 1}
             onPress={() => act('x4Step', '1')}
             testID="xrayInsight.next">
             <Txt style={[s.nvTx, s.nvTxNx]}>Next</Txt>
@@ -392,6 +538,23 @@ const s = StyleSheet.create({
   refSmall: { fontSize: 11.5, lineHeight: 16.675, color: '#8A93A0', marginTop: 2 },
   refEm: { flexShrink: 0, paddingVertical: 3, paddingHorizontal: 7, borderRadius: 6, backgroundColor: '#F1F4F8' },
   refEmTx: { ...font('sans', 800), fontSize: 10, lineHeight: 14.5, letterSpacing: 0.6, textTransform: 'uppercase', color: '#5B6472' },
+  spin: { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: '#DCE4EE', flexShrink: 0 },
+  genBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  genD: { flex: 1 },
+  genB: { ...font('sans', 700), fontSize: 13, lineHeight: 18, color: '#14161C' },
+  genSmall: { fontSize: 11.5, lineHeight: 16, color: '#5B6472', marginTop: 2 },
+  mdBold: { fontWeight: '700' },
+  mdItalic: { fontStyle: 'italic' },
+  mdCode: { backgroundColor: '#EEF2F6', color: '#0B7FA6' },
 });
 
 export default XrayInsightSheet;

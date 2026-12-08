@@ -176,13 +176,13 @@ describe('registry', () => {
     expect(Object.keys(STAGE_SCREENS).sort()).toEqual(['auth', 'book', 'intro', 'verify']);
     expect(Object.keys(TAB_SCREENS).sort()).toEqual(['current', 'home', 'learn', 'menu', 'practice', 'profile']);
     expect(Object.keys(OVERLAYS).sort()).toEqual(['planMagic', 'reel']);
-    expect(VIEW_IDS).toHaveLength(42);
-    expect(SHEET_KEYS).toHaveLength(35);
+    expect(VIEW_IDS).toHaveLength(43);
+    expect(SHEET_KEYS).toHaveLength(39);
   });
 
   it('non-focus views have a header background, focus views do not', () => {
     for (const id of VIEW_IDS) expect([id, VIEW_META[id].phBg === null]).toEqual([id, VIEW_META[id].focus]);
-    expect(VIEW_IDS.filter(id => VIEW_META[id].focus).sort()).toEqual(['article', 'note2', 'onestep', 'pqb', 'quiz', 'upgrade', 'xray']);
-    expect(VIEW_IDS.filter(id => VIEW_META[id].noAsk).sort()).toEqual(['noteshub', 'querydb', 'saved']);
+    expect(VIEW_IDS.filter(id => VIEW_META[id].focus).sort()).toEqual(['article', 'note2', 'onestep', 'pqb', 'quiz', 'upgrade', 'vaultChat', 'xray']);
+    expect(VIEW_IDS.filter(id => VIEW_META[id].noAsk).sort()).toEqual(['noteshub', 'querydb', 'saved', 'vaultChat']);
   });
 });

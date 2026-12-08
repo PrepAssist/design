@@ -12,7 +12,7 @@ import type { TextLayoutEvent } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { Icon } from '../components/Icon';
 import { useStore } from '../store';
-import { durations, metrics, palettes } from '../theme/tokens';
+import { durations, palettes } from '../theme/tokens';
 import { Txt } from '../theme/Txt';
 import { useInsets } from '../theme/useTheme';
 import { useTransition } from './anim';
@@ -23,7 +23,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: metrics.navH + 76,
+    top: 10,
     zIndex: 200,
     alignItems: 'center',
   },
@@ -49,18 +49,18 @@ const styles = StyleSheet.create({
 export function Toast(): React.JSX.Element {
   const toast = useStore(s => s.toast);
   const { w } = useAppSize();
-  const { sab } = useInsets();
+  const { sat } = useInsets();
   const p = useTransition(toast.on ? 1 : 0, durations.toast);
-  const anim = useAnimatedStyle(() => ({ opacity: p.value, transform: [{ translateY: 20 * (1 - p.value) }] }));
+  const anim = useAnimatedStyle(() => ({ opacity: p.value, transform: [{ translateY: -20 * (1 - p.value) }] }));
   // shrink-to-fit: a wrapped message takes the whole available width
   const [wrapped, setWrapped] = useState(false);
   useEffect(() => setWrapped(false), [toast.n]);
   const onTextLayout = (e: TextLayoutEvent): void => {
     if (e.nativeEvent.lines.length > 1) setWrapped(true);
   };
-  const maxW = Math.min(206, (w || 412) * 0.5);
+  const maxW = Math.min(340, (w || 412) * 0.86);
   return (
-    <View style={[styles.wrap, { bottom: metrics.navH + sab + 76 }]} pointerEvents="none">
+    <View style={[styles.wrap, { top: sat + 10 }]} pointerEvents="none">
       <Animated.View style={[styles.toast, { maxWidth: maxW }, anim]} testID="toast">
         {toast.icon ? <Icon name={toast.icon} color={palettes.free.paper} /> : null}
         <Txt style={[styles.text, wrapped && styles.textWrapped]} onTextLayout={onTextLayout} testID="toast.text">

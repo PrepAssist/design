@@ -11,25 +11,47 @@
 //   .n2-new    22 high at right 12 / top 14, padding 0 8, radius 11, #E3F4EA, 11px 800 #1F6B3A, dot 6 #2FA562
 //   .n2-f.add  white, 1px dashed #C9D2DD, radius 18, centred; fi #F1F4F8 / #5B6472; b Inter 700 14 / 15.4 #3A404B; small 500 #9AA3AF
 //   .n2-opt    padding 16, radius 20, radial + linear(130deg, #14304F, #1B4C7C), gap 12; em 12.5px 800 padding 8 13 radius 11 #FFD27A
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon } from '../../components';
 import { MT } from '../../data';
 import type { ViewDef } from '../../navigation/routes';
+import { subscribeLiveHydration } from '../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { mix } from './mix';
 import { MuH, SySearch, TlHero } from './parts';
 import { NoteCard } from './tracker/NoteCard';
-import { allNotes, notesOf, ntTotal, search, upsOf } from './tracker/nt';
+import {
+  allNotes,
+  deleteCustomFolder,
+  isCoreFolder,
+  markSubjectViewed,
+  notesOf,
+  search,
+  unreadNtTotal,
+  unreadUpsOf,
+} from './tracker/nt';
 import type { Folder } from './tracker/nt';
 
-export function FolderCard({ f }: { f: Folder }): React.JSX.Element {
+const TRACKER_SEARCH_PAGE_SIZE = 20;
+
+export function FolderCard({
+  f,
+  onRequestDelete,
+}: {
+  f: Folder;
+  onRequestDelete?: (f: Folder) => void;
+}): React.JSX.Element {
   const NT = useStore(s => s.NT);
+  const FOLDERS = useStore(s => s.FOLDERS);
+  const subjectViewedAt = useStore(s => s.subjectViewedAt);
   const [n, fc, k] = f;
   const cnt = notesOf(k, { NT }).length;
-  const u = upsOf(k, { NT });
+  const u = unreadUpsOf(k, { NT, FOLDERS, subjectViewedAt });
+  const custom = !isCoreFolder(f);
   return (
     <Pressable
       style={[
@@ -39,7 +61,11 @@ export function FolderCard({ f }: { f: Folder }): React.JSX.Element {
           boxShadow: `0px 0px 0px 1px ${mix(fc, 20, '#E6EBF1')}, 0px 14px 22px -20px ${fc}`,
         },
       ]}
-      onPress={() => act('push:folder:' + n)}
+      onPress={() => {
+        markSubjectViewed(n, k);
+        act('push:folder:' + n);
+      }}
+      onLongPress={custom && onRequestDelete ? () => onRequestDelete(f) : undefined}
       testID={`tracker.folder.${k}`}>
       <View style={[t.tab, { backgroundColor: mix(fc, 28, '#FFFFFF') }]} />
       <View style={[t.fi, { backgroundColor: fc, boxShadow: `0px 8px 14px -8px ${fc}` }]}>
@@ -50,6 +76,14 @@ export function FolderCard({ f }: { f: Folder }): React.JSX.Element {
           <View style={t.newDot} />
           <Txt style={t.newTx}>{`${u} new`}</Txt>
         </View>
+      ) : custom && onRequestDelete ? (
+        <Pressable
+          style={t.delFolderBtn}
+          onPress={() => onRequestDelete(f)}
+          accessibilityLabel={`Delete folder ${n}`}
+          testID={`tracker.folder.delete.${k}`}>
+          <Icon name="trash" size={13} color="#8A93A0" />
+        </Pressable>
       ) : null}
       <Txt style={t.fB}>{n}</Txt>
       <Txt style={[t.fSmall, { color: mix(fc, 75, '#4A515C') }]}>{`${cnt} note${cnt === 1 ? '' : 's'}`}</Txt>
@@ -62,7 +96,17 @@ function OptCard(): React.JSX.Element {
   const NT = useStore(s => s.NT);
   const cnt = o ? notesOf('opt:' + o, { NT }).length : 0;
   return (
-    <Pressable style={t.opt} onPress={() => (o ? act('push:folder:' + o) : act('ntOpt'))} testID="tracker.optional">
+    <Pressable
+      style={t.opt}
+      onPress={() => {
+        if (o) {
+          markSubjectViewed(o, 'opt:' + o);
+          act('push:folder:' + o);
+        } else {
+          act('ntOpt');
+        }
+      }}
+      testID="tracker.optional">
       <View style={t.oi}>
         <Icon name="crown" size={20} color="#FFD27A" />
       </View>
@@ -82,11 +126,39 @@ function TrackerScreen(): React.JSX.Element {
   const NT = useStore(s => s.NT);
   const FOLDERS = useStore(s => s.FOLDERS);
   const optional = useStore(s => s.optional);
+  const subjectViewedAt = useStore(s => s.subjectViewedAt);
   const [v, setV] = useState('');
-  const T = ntTotal({ NT });
-  const L = allNotes({ NT });
+  const [pendingDelete, setPendingDelete] = useState<Folder | null>(null);
+  const [hydrationTick, setHydrationTick] = useState(0);
+  const [searchLimit, setSearchLimit] = useState(TRACKER_SEARCH_PAGE_SIZE);
+  const live = isLiveSession() && !isDemoHarnessMode();
+
+  useEffect(() => {
+    setSearchLimit(TRACKER_SEARCH_PAGE_SIZE);
+  }, [v]);
+
+  useEffect(() => {
+    if (!live) return;
+    return subscribeLiveHydration(() => setHydrationTick(x => x + 1));
+  }, [live]);
+
+  const T = useMemo(() => {
+    void hydrationTick;
+    return unreadNtTotal({ NT, FOLDERS, subjectViewedAt });
+  }, [NT, FOLDERS, subjectViewedAt, hydrationTick]);
+  const L = useMemo(() => {
+    void hydrationTick;
+    return allNotes({ NT });
+  }, [NT, hydrationTick]);
   const q = v.trim().toLowerCase().replace(/^#/, '');
-  const res = q ? search(v, { NT, FOLDERS }) : null;
+  const res = useMemo(() => {
+    void hydrationTick;
+    return q ? search(v, { NT, FOLDERS }) : null;
+  }, [q, v, NT, FOLDERS, hydrationTick]);
+  const visibleSearchNotes = useMemo(
+    () => (res ? res.ns.slice(0, searchLimit) : []),
+    [res, searchLimit],
+  );
   return (
     <View style={t.page}>
       <TlHero
@@ -123,6 +195,27 @@ function TrackerScreen(): React.JSX.Element {
           <Txt style={t.twoTx}>Split PDF</Txt>
         </Pressable>
       </View>
+      {pendingDelete && !isCoreFolder(pendingDelete) ? (
+        <View style={t.delConfirm} testID="tracker.folder.confirmDelete">
+          <Txt style={t.delConfirmTx} numberOfLines={1}>
+            {`Remove custom folder “${pendingDelete[0]}”?`}
+          </Txt>
+          <View style={t.delConfirmActs}>
+            <Pressable style={t.delCancel} onPress={() => setPendingDelete(null)} testID="tracker.folder.cancelDelete">
+              <Txt style={t.delCancelTx}>Cancel</Txt>
+            </Pressable>
+            <Pressable
+              style={t.delGo}
+              onPress={() => {
+                deleteCustomFolder(pendingDelete);
+                setPendingDelete(null);
+              }}
+              testID="tracker.folder.confirmDeleteBtn">
+              <Txt style={t.delGoTx}>Remove</Txt>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
       {res ? (
         <View>
           {res.fs.length ? (
@@ -131,7 +224,7 @@ function TrackerScreen(): React.JSX.Element {
               <View style={t.grid}>
                 {res.fs.map(f => (
                   <View key={f[2]} style={t.cell}>
-                    <FolderCard f={f} />
+                    <FolderCard f={f} onRequestDelete={setPendingDelete} />
                   </View>
                 ))}
               </View>
@@ -140,9 +233,17 @@ function TrackerScreen(): React.JSX.Element {
           <MuH title="Notes" right={`${res.ns.length} found`} />
           {res.ns.length ? (
             <View style={t.list}>
-              {res.ns.map(n => (
+              {visibleSearchNotes.map(n => (
                 <NoteCard key={n.id} n={n} />
               ))}
+              {res.ns.length > visibleSearchNotes.length ? (
+                <Pressable
+                  style={t.moreBtn}
+                  onPress={() => setSearchLimit(x => x + TRACKER_SEARCH_PAGE_SIZE)}
+                  testID="tracker.search.loadMore">
+                  <Txt style={t.moreTx}>{`Show more (${res.ns.length - visibleSearchNotes.length} remaining)`}</Txt>
+                </Pressable>
+              ) : null}
             </View>
           ) : (
             <View style={t.empty}>
@@ -157,7 +258,7 @@ function TrackerScreen(): React.JSX.Element {
           <View style={t.grid}>
             {FOLDERS.map(f => (
               <View key={f[2]} style={t.cell}>
-                <FolderCard f={f} />
+                <FolderCard f={f} onRequestDelete={setPendingDelete} />
               </View>
             ))}
             <View style={t.cell}>
@@ -208,6 +309,23 @@ export const t = StyleSheet.create({
   twoP: { backgroundColor: '#14161C', boxShadow: 'none' },
   twoTx: { ...font('sans', 700), fontSize: 13.5, lineHeight: 19.575, textAlign: 'center' },
   twoTxP: { color: '#FFFFFF' },
+  delConfirm: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: '#FEF3F2',
+    boxShadow: 'inset 0px 0px 0px 1px #FECDCA',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  delConfirmTx: { flex: 1, ...font('sans', 600), fontSize: 12.5, color: '#912018' },
+  delConfirmActs: { flexDirection: 'row', gap: 6 },
+  delCancel: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, backgroundColor: '#FFFFFF' },
+  delCancelTx: { ...font('sans', 600), fontSize: 12, color: '#3A404B' },
+  delGo: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, backgroundColor: '#D92D20' },
+  delGoTx: { ...font('sans', 700), fontSize: 12, color: '#FFFFFF' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12, columnGap: 10 },
   cell: { width: '48.65%' },
   f: { marginTop: 9, paddingTop: 18, paddingHorizontal: 14, paddingBottom: 14, borderTopLeftRadius: 6, borderTopRightRadius: 18, borderBottomRightRadius: 18, borderBottomLeftRadius: 18, alignItems: 'flex-start' },
@@ -216,6 +334,7 @@ export const t = StyleSheet.create({
   new: { position: 'absolute', right: 12, top: 14, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: '#E3F4EA', flexDirection: 'row', alignItems: 'center', gap: 5 },
   newDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#2FA562' },
   newTx: { ...font('sans', 800), fontSize: 11, lineHeight: 15.95, color: '#1F6B3A' },
+  delFolderBtn: { position: 'absolute', right: 10, top: 12, width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.85)' },
   fB: { ...font('book', 500), fontSize: 19, lineHeight: 20.9, color: '#14161C', marginTop: 14 },
   fSmall: { ...font('sans', 600), fontSize: 12, lineHeight: 17.4, marginTop: 3 },
   add: { flex: 1, borderRadius: 18, borderWidth: 1, borderStyle: 'dashed', borderColor: '#C9D2DD', backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
@@ -242,6 +361,8 @@ export const t = StyleSheet.create({
   empty: { paddingVertical: 28, paddingHorizontal: 18, borderRadius: 16, backgroundColor: '#FFFFFF', boxShadow: '0px 0px 0px 1px #E8ECF2' },
   emptyB: { ...font('sans', 700), fontSize: 15, lineHeight: 21.75, color: '#14161C', textAlign: 'center' },
   emptyP: { fontSize: 13, lineHeight: 18.85, color: '#7A8494', marginTop: 4, textAlign: 'center' },
+  moreBtn: { alignItems: 'center', justifyContent: 'center', height: 42, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E1E8F0' },
+  moreTx: { ...font('sans', 700), fontSize: 13, color: '#1F6B3A' },
 });
 
 const view: ViewDef = {

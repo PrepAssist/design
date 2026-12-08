@@ -21,7 +21,7 @@ const decode = (s: string): string => s.replace(/&amp;/g, '&');
 
 function CurrentFilterSheet(): React.JSX.Element {
   const ca = useStore(s => s.ca);
-  const n = filterCounts(caPool(ca.date, today()), ca.src);
+  const n = filterCounts(caPool(ca.date, today(), Boolean(ca.browseAll)), ca.src);
   return (
     <SheetFrame title="Filter by paper" testID="sheet.currentFilter">
       <View>

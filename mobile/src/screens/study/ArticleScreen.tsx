@@ -19,15 +19,17 @@ import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { SvgXml } from 'react-native-svg';
 import { act } from '../../actions';
-import { Backdrop, Icon } from '../../components';
+import { Backdrop, Btn, Icon } from '../../components';
 import { ARTICLES, GSC, SUBJ } from '../../data';
-import type { ArticlesItem } from '../../data';
 import { parseD, today } from '../../env/clock';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
+import { findLiveArticleById } from '../../services/bootstrap';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { createArticleFlashcards, markArticleDoneLive, saveArticleToCloudNotes } from '../../services/studyHelpers';
 import { easeCss, useTransition } from '../../shell/anim';
 import { getS, setS, useStore } from '../../store';
-import { em, font, Txt, useInsets } from '../../theme';
+import { em, font, Txt, useInsets, useTheme } from '../../theme';
 import { articleArt } from './article/articleArt';
 import { DropCapP } from './article/DropCapP';
 import { aTags, caPool, fmtLong } from './common/current';
@@ -59,13 +61,13 @@ const s = StyleSheet.create({
     boxShadow: '0px 0px 0px 1px rgba(20,30,50,0.08), 0px 6px 14px -8px rgba(20,30,50,0.35)',
     flexShrink: 0,
   },
-  aa: { ...font('book', 600), fontSize: 16.5, lineHeight: 23.925, color: '#14161C' },
+  aa: { ...font('book', 600), fontSize: 15, lineHeight: 20, color: '#14161C', includeFontPadding: false },
   src: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   srcT: { ...font('sans', 700), fontSize: 13.5, lineHeight: 19.575, color: '#14161C' },
   mg: { minWidth: 24, height: 24, borderRadius: 7 },
   mgT: { fontSize: 10.5, lineHeight: 15.225, letterSpacing: em(10.5, 0.02) },
   prog: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 2.5 },
-  progI: { height: 2.5, borderTopRightRadius: 2, borderBottomRightRadius: 2, backgroundImage: 'linear-gradient(90deg, #1B8AD3, #F5A01F)' },
+  progI: { height: 2.5, borderTopRightRadius: 2, borderBottomRightRadius: 2, backgroundColor: '#1B8AD3' },
   scrollC: { paddingBottom: 110 },
   hero: { paddingHorizontal: 20, paddingBottom: 20 },
   art: { height: 150, borderRadius: 18, overflow: 'hidden', marginBottom: 18, boxShadow: '0px 14px 24px -18px rgba(20,50,90,0.5)' },
@@ -73,7 +75,7 @@ const s = StyleSheet.create({
   date: { ...font('sans', 700), fontSize: 11.5, letterSpacing: em(11.5, 0.08), textTransform: 'uppercase' },
   h1: { ...font('book', 500), fontSize: 28, lineHeight: 32.2, letterSpacing: -0.28, color: '#14161C', marginTop: 8 },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 11 },
-  tg: { height: 22, paddingHorizontal: 8, borderRadius: 6, backgroundColor: '#F1F5FA', flexDirection: 'row', alignItems: 'center' },
+  tg: { minHeight: 22, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: '#F1F5FA', flexDirection: 'row', alignItems: 'center' },
   tgT: { ...font('sans', 600), fontSize: 11.5, lineHeight: 16.675, color: '#5B6472' },
   tgGsT: { ...font('sans', 800), textTransform: 'uppercase', letterSpacing: em(11.5, 0.04) },
   meta: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 6, columnGap: 16, marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#EEF2F6' },
@@ -91,7 +93,7 @@ const s = StyleSheet.create({
     marginTop: 22,
     padding: 16,
     borderRadius: 16,
-    backgroundImage: 'linear-gradient(135deg, #EAF4FC, #F6FAFE)',
+    backgroundColor: '#EDF6FD',
     boxShadow: 'inset 0px 0px 0px 1px #D6E8F7',
   },
   wi: { width: 36, height: 36, borderRadius: 11, backgroundColor: '#1B8AD3', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
@@ -119,6 +121,9 @@ const s = StyleSheet.create({
   dockB: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 7, borderRadius: 14 },
   dockB0: { backgroundColor: 'rgba(27,138,211,0.9)' },
   dockT: { ...font('sans', 600), fontSize: 10.5, lineHeight: 15.225 },
+  emptyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 10 },
+  emptyTitle: { ...font('book', 500), fontSize: 22, lineHeight: 28, color: '#14161C', textAlign: 'center' },
+  emptySub: { fontSize: 14, lineHeight: 21, color: '#7A8494', textAlign: 'center', marginBottom: 8 },
 });
 
 function Ib({ label, onPress, children, testID }: { label: string; onPress: () => void; children: React.ReactNode; testID: string }): React.JSX.Element {
@@ -131,36 +136,57 @@ function Ib({ label, onPress, children, testID }: { label: string; onPress: () =
 
 function Reader({ id }: { id: string }): React.JSX.Element {
   const { sat, sab } = useInsets();
-  const a = ARTICLES.find(x => x.id === id) as ArticlesItem;
+  const theme = useTheme();
   const caDate = useStore(st => st.ca.date);
+  const browseAll = useStore(st => Boolean(st.ca.browseAll));
   const saved = useStore(st => st.saved.has(id));
   const arSize = useStore(st => st.arSize);
   const [y, setY] = useState(0);
   const [prog, setProg] = useState(0);
-  const list = caPool(caDate);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const list = caPool(caDate, browseAll);
+  const a = findLiveArticleById(id) ?? list.find(x => x.id === id) ?? (!live ? (ARTICLES.find(x => x.id === id) ?? ARTICLES[0]) : undefined);
   const idx = list.findIndex(x => x.id === id);
-  const nx = idx >= 0 ? list[(idx + 1) % list.length] : list[0];
+  const nx = list.length > 0 ? (idx >= 0 ? list[(idx + 1) % list.length] : list[0]) : undefined;
   const dt = idx >= 0 ? parseD(caDate) : today();
-  const sc = SUBJ[a.s].hex;
+  const sc = a ? (SUBJ[a.s] ?? SUBJ.polity).hex : SUBJ.polity.hex;
   const solid = useTransition(y > 160 ? 1 : 0, 300, easeCss);
   const solidSt = useAnimatedStyle(() => ({ opacity: solid.value }));
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>): void => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const p = contentSize.height - layoutMeasurement.height;
-    setProg(p > 0 ? Math.min(100, (contentOffset.y / p) * 100) : 0);
-    setY(contentOffset.y);
+    const nextProg = p > 0 ? Math.min(100, (contentOffset.y / p) * 100) : 0;
+    setProg(prev => (Math.abs(prev - nextProg) >= 2 || nextProg === 0 || nextProg === 100 ? nextProg : prev));
+    const nextSolid = contentOffset.y > 160;
+    setY(prev => ((prev > 160) === nextSolid ? prev : contentOffset.y));
   };
+  if (!a) {
+    return (
+      <View style={s.page} testID="article.empty">
+        <View style={[s.top, { paddingTop: sat + 8 }]}>
+          <Ib label="Back" onPress={() => act('back')} testID="article.back">
+            <Icon name="back" color="#14161C" />
+          </Ib>
+        </View>
+        <View style={s.emptyWrap}>
+          <Txt style={s.emptyTitle}>Article unavailable</Txt>
+          <Txt style={s.emptySub}>This story is no longer in your current edition or has been removed.</Txt>
+          <Btn variant="ink" small label="Go back" onPress={() => act('back')} testID="article.empty.back" />
+        </View>
+      </View>
+    );
+  }
   const bodyP = [s.p, BODY[arSize] ?? BODY[1]];
-  const dock: [IconName, string, string][] = [
-    ['spark', 'Ask', 'mentor'],
-    ['notes', 'To notes', `toast:Added to Notes › ${a.topic}`],
-    ['layers', 'Flashcards', 'toast:5 flashcards made from this story'],
-    ['check', 'Done', 'toast:Marked as read'],
+  const dock: [IconName, string, () => void][] = [
+    ['spark', 'Ask', () => act('mentor')],
+    ['notes', 'To notes', () => { saveArticleToCloudNotes(a.id); if (!live) act(`toast:Added to Notes › ${a.topic}`); }],
+    ['layers', 'Flashcards', () => { createArticleFlashcards(a.id); if (!live) act('toast:5 flashcards made from this story'); }],
+    ['check', 'Done', () => { markArticleDoneLive(a.id); if (!live) act('toast:Marked as read'); }],
   ];
   return (
     <View style={s.page}>
-      <ScrollView style={StyleSheet.absoluteFill} contentContainerStyle={s.scrollC} onScroll={onScroll} scrollEventThrottle={16} showsVerticalScrollIndicator={false} testID="article.scroll">
-        <View style={[s.hero, { paddingTop: sat + 64, backgroundImage: `linear-gradient(180deg, ${mixWhite(sc, 0.1)}, #FFFFFF)` }]}>
+      <ScrollView style={StyleSheet.absoluteFill} contentContainerStyle={s.scrollC} onScroll={onScroll} scrollEventThrottle={64} showsVerticalScrollIndicator={false} testID="article.scroll">
+        <View style={[s.hero, { paddingTop: sat + 64, backgroundColor: mixWhite(sc, 0.08) }]}>
           <View style={s.art}>
             <SvgXml xml={articleArt(a.art, true)} width="100%" height="100%" />
           </View>
@@ -169,10 +195,10 @@ function Reader({ id }: { id: string }): React.JSX.Element {
           </Txt>
           <Txt style={s.h1}>{a.t}</Txt>
           <View style={s.tags}>
-            {aTags(a).map(t => {
+            {aTags(a).map((t, ti) => {
               const gs = /^gs\d$/.test(t) ? (GSC as unknown as Record<string, string>)[t] : null;
               return (
-                <View key={t} style={[s.tg, gs ? { backgroundColor: mixWhite(gs, 0.12) } : null]}>
+                <View key={`${t}-${ti}`} style={[s.tg, gs ? { backgroundColor: mixWhite(gs, 0.12) } : null]}>
                   <Txt style={[s.tgT, gs ? [s.tgGsT, { color: gs }] : null]}>{`#${t}`}</Txt>
                 </View>
               );
@@ -196,8 +222,8 @@ function Reader({ id }: { id: string }): React.JSX.Element {
             </View>
             <Txt style={s.kT}>{'Context & Deep Background'}</Txt>
           </View>
-          {a.body.map((p, k) => (
-            <View key={k} style={k < a.body.length - 1 ? s.pGap : null}>
+          {(a.body ?? []).map((p, k) => (
+            <View key={k} style={k < (a.body?.length ?? 0) - 1 ? s.pGap : null}>
               {k === 0 ? <DropCapP text={p} style={{ ...s.p, ...(BODY[arSize] ?? BODY[1]) }} /> : <Txt style={bodyP} systemDevanagari>{p}</Txt>}
             </View>
           ))}
@@ -214,7 +240,7 @@ function Reader({ id }: { id: string }): React.JSX.Element {
           </View>
           <Txt style={[s.h6, s.arH]}>Prelims pointers</Txt>
           <View style={s.pts}>
-            {a.pts.map((p, k) => (
+            {(a.pts ?? []).map((p, k) => (
               <View key={k} style={s.li}>
                 <Txt style={s.liN}>{String(k + 1).padStart(2, '0')}</Txt>
                 <Txt style={s.liT}>{p}</Txt>
@@ -262,7 +288,7 @@ function Reader({ id }: { id: string }): React.JSX.Element {
           <Txt style={s.aa}>Aa</Txt>
         </Ib>
         <Ib label="Save" onPress={() => act('save', id)} testID="article.save">
-          <Icon name="bookmark" color={saved ? '#1B8AD3' : '#14161C'} fill={saved ? '#1B8AD3' : 'none'} />
+          <Icon name="bookmark" color={saved ? theme.brand : '#14161C'} fill={saved ? theme.brand : 'none'} />
         </Ib>
         <View style={s.prog} pointerEvents="none">
           <View style={[s.progI, { width: `${prog}%` }]} />
@@ -272,10 +298,15 @@ function Reader({ id }: { id: string }): React.JSX.Element {
         <View style={s.dockBg} pointerEvents="none">
           <Backdrop px={12} tint="rgba(20,22,28,0.92)" tone="dark" />
         </View>
-        {dock.map(([ic, label, verb], k) => {
+        {dock.map(([ic, label, onPress], k) => {
           const color = k === 0 ? '#FFFFFF' : 'rgba(255,255,255,0.88)';
           return (
-            <Pressable key={label} style={[s.dockB, k === 0 ? s.dockB0 : null]} onPress={() => act(verb)} testID={`article.dock${k}`}>
+            <Pressable
+              key={label}
+              style={[s.dockB, k === 0 ? s.dockB0 : null]}
+              onPress={onPress}
+              testID={`article.dock${k}`}
+            >
               <Icon name={ic} size={18} color={color} />
               <Txt style={[s.dockT, { color }]}>{label}</Txt>
             </Pressable>
@@ -290,19 +321,18 @@ function Reader({ id }: { id: string }): React.JSX.Element {
 function useMarkRead(id: string): void {
   const done = useRef<string | null>(null);
   useEffect(() => {
-    if (done.current === id) return;
+    if (!id || done.current === id) return;
     done.current = id;
     const ca = getS().ca;
     setS({ ca: { ...ca, read: new Set([...(ca.read as Set<string>), id]) as Set<never> } });
   }, [id]);
 }
 
-function ArticleScreen({ arg }: ViewProps): React.JSX.Element | null {
+function ArticleScreen({ arg }: ViewProps): React.JSX.Element {
   const id = arg ?? '';
   useMarkRead(id);
-  if (!ARTICLES.some(x => x.id === id)) return null;
-  // A.arNext replaces the page's markup (p.el.innerHTML = articleHTML(id)): a new reader, scrolled to the top.
-  return <Reader key={id} id={id} />;
+  // Always render Reader - never return null, falls back safely to default article if needed
+  return <Reader key={id || 'default'} id={id} />;
 }
 
 const view: ViewDef = {

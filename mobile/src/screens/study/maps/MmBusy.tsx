@@ -8,7 +8,7 @@
 //   b       Inter 700 14.5px / 21.025px, margin-top 8;  small 12.5px / 18.125px #7A8494
 import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedProps, useSharedValue, withDelay, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, cancelAnimation, useAnimatedProps, useSharedValue, withDelay, withRepeat, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Rect } from 'react-native-svg';
 import { font, Txt } from '../../../theme';
 import { mmBusyDot } from './mapsLogic';
@@ -36,6 +36,10 @@ function Dot({ k }: { k: number }): React.JSX.Element {
   useEffect(() => {
     started.value = withDelay(k * 150, withTiming(1, { duration: 0 }));
     p.value = withDelay(k * 150, withRepeat(withTiming(1, { duration: 1000, easing: easeInOut }), -1, true));
+    return () => {
+      cancelAnimation(started);
+      cancelAnimation(p);
+    };
   }, [k, p, started]);
   const props = useAnimatedProps(() =>
     started.value < 1 ? { r: 5, opacity: 1 } : { r: 5 * (0.6 + 0.5 * p.value), opacity: 0.2 + 0.8 * p.value },

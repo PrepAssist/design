@@ -6,6 +6,9 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Btn, Eyebrow, RatioBar, SheetFrame } from '../../components';
+import { PLAN_CAP } from '../../data/plans';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { useStore } from '../../store';
 import { cssColor, font, palettes, Txt, useTheme } from '../../theme';
 
 const C = palettes.free;
@@ -18,6 +21,86 @@ const ROWS: [string, number, string][] = [
 
 function CreditsSheet(): React.JSX.Element {
   const t = useTheme();
+  const me = useStore(st => st.me);
+  const live = isLiveSession() && !isDemoHarnessMode();
+
+  let leftDisplay = '240';
+  let capDisplay = ' / 500';
+  let usedDisplay = '260';
+  let rows = ROWS;
+
+  if (live) {
+    const cap = me.rawTier === 'starter' ? 1 : PLAN_CAP[me.plan] || PLAN_CAP.free || 30;
+    const creditsLeft = Number.isFinite(me.credits) ? me.credits : 0;
+    const spentEntries = me.ledger.filter(item => item.v < 0);
+    const totalUsed = spentEntries.reduce((sum, item) => sum + Math.abs(item.v), 0);
+    const buckets: Record<string, number> = {
+      'AI Mains Evaluation': 0,
+      'AI Mentor': 0,
+      'AI Prelims Engine': 0,
+      'Mindmaps & X-Ray': 0,
+    };
+    spentEntries.forEach(item => {
+      const label = item.t.toLowerCase();
+      const absV = Math.abs(item.v);
+      if (label.includes('mains')) buckets['AI Mains Evaluation'] += absV;
+      else if (label.includes('mentor')) buckets['AI Mentor'] += absV;
+      else if (label.includes('prelims') || label.includes('quiz') || label.includes('test'))
+        buckets['AI Prelims Engine'] += absV;
+      else buckets['Mindmaps & X-Ray'] += absV;
+    });
+    const maxBucket = Math.max(10, ...Object.values(buckets));
+    rows = [
+      ['AI Mains Evaluation', buckets['AI Mains Evaluation'], 'var(--ink)'],
+      ['AI Mentor', buckets['AI Mentor'], 'var(--brand)'],
+      ['AI Prelims Engine', buckets['AI Prelims Engine'], 'var(--sky)'],
+      ['Mindmaps & X-Ray', buckets['Mindmaps & X-Ray'], 'var(--history)'],
+    ];
+    leftDisplay = String(creditsLeft);
+    capDisplay = ` / ${Math.max(cap, creditsLeft)}`;
+    usedDisplay = String(totalUsed);
+    const scale = maxBucket / 100;
+    return (
+      <SheetFrame title="AI credits" testID="sheet.credits">
+        <View style={s.stats}>
+          <View style={[s.cell, s.odd]}>
+            <Txt style={s.k}>Left this month</Txt>
+            <Txt style={s.v}>
+              {leftDisplay}
+              <Txt style={s.vSmall}>{capDisplay}</Txt>
+            </Txt>
+            <Txt style={s.s}>Monthly cycle</Txt>
+          </View>
+          <View style={[s.cell, s.even]}>
+            <Txt style={s.k}>Used</Txt>
+            <Txt style={s.v}>{usedDisplay}</Txt>
+            <Txt style={s.s}>From recent ledger</Txt>
+          </View>
+        </View>
+        <Eyebrow style={s.eb}>Where they went</Eyebrow>
+        {rows.map(([n, v, c]) => (
+          <RatioBar
+            key={n}
+            label={n}
+            percent={Math.min(100, v / scale)}
+            value={String(v)}
+            color={cssColor(c, t)}
+            labelWidth={130}
+            valueWidth={36}
+          />
+        ))}
+        <Btn
+          variant="ink"
+          wide
+          label="Get more credits"
+          style={s.btn}
+          onPress={() => act('topup')}
+          testID="sheet.credits.more"
+        />
+      </SheetFrame>
+    );
+  }
+
   return (
     <SheetFrame title="AI credits" testID="sheet.credits">
       <View style={s.stats}>

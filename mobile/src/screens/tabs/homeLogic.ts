@@ -31,8 +31,10 @@ export function greetKey(h: number): I18nKey {
 
 /** initials() L6143 */
 export function initials(name: string): string {
-  return name
-    .split(' ')
+  return (name || 'A')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
     .map(s => s[0])
     .slice(0, 2)
     .join('')
@@ -77,17 +79,22 @@ export interface ArcModel {
   sun: [number, number];
   night: boolean;
   nDone: number;
+  total: number;
   points: { x: number; y: number; done: boolean; label: string; time: string }[];
 }
 
 /** skyArc(hr) L6401-L6415, as data */
-export function skyArc(hr: number): ArcModel {
+export function skyArc(hr: number, liveSessions?: readonly { done?: boolean }[]): ArcModel {
   const now = arcT(hr);
+  const hasLive = Array.isArray(liveSessions);
+  const total = hasLive ? liveSessions.length : DAYPLAN.length;
+  const nDone = hasLive ? liveSessions.filter(s => s.done).length : DAYPLAN.filter(p => p.h <= hr).length;
   return {
     now,
     sun: arcPoint(now),
     night: skyPhase(hr) === 'night',
-    nDone: DAYPLAN.filter(p => p.h <= hr).length,
+    nDone,
+    total,
     points: DAYPLAN.map(p => {
       const [x, y] = arcPoint(arcT(p.h));
       return { x, y, done: p.h <= hr, label: p.l, time: arcTime(p.h) };

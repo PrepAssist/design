@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { act } from '../../actions';
 import { Icon, SheetFrame } from '../../components';
-import { NOTES } from '../../data/notes';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { easeCss, useTransition } from '../../shell/anim';
 import { useStore } from '../../store';
 import { font, fontPx, palettes, Txt } from '../../theme';
@@ -15,15 +15,24 @@ import { font, fontPx, palettes, Txt } from '../../theme';
 function DelAskSheet(): React.JSX.Element {
   const credits = useStore(st => st.me.credits);
   const docs = useStore(st => st.DOCS.length);
+  const demoNotesCount = useStore(st => st.NOTES.length);
+  const nt = useStore(st => st.NT);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const notesCount = live
+    ? Object.values(nt || {}).reduce(
+        (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+        0,
+      )
+    : demoNotesCount;
   const [v, setV] = useState('');
   const [focus, setFocus] = useState(false);
   const ok = v.trim().toUpperCase() === 'DELETE';
   const o = useTransition(ok ? 1 : 0.35, 200, easeCss);
   const go = useAnimatedStyle(() => ({ opacity: o.value }));
   const items = [
-    `${NOTES.length} notebooks and ${docs} uploaded files`,
+    `${notesCount} notebooks and ${docs} uploaded files`,
     `${credits} AI credits`,
-    '23-day streak and all progress',
+    'Your study streak and all progress',
   ];
   return (
     <SheetFrame

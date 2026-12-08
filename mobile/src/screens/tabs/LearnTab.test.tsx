@@ -6,7 +6,7 @@ import { resetStore } from '../../store';
 import { AppSizeContext } from '../../shell/AppSize';
 import LearnTab from './LearnTab';
 jest.useFakeTimers();
-test('Learn renders its sections', () => {
+test('Learn renders SSO Learning Hub WebView cleanly', () => {
   resetStore();
   go('app');
   let r!: ReactTestRenderer.ReactTestRenderer;
@@ -17,6 +17,5 @@ test('Learn renders its sections', () => {
       </AppSizeContext.Provider>,
     );
   });
-  const t = r.root.findAll(n => (n.type as string) === 'Text').length;
-  expect(t).toBeGreaterThan(10);
+  expect(r.root.findByProps({ testID: 'learn.webview' })).toBeTruthy();
 });

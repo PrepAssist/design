@@ -11,9 +11,10 @@
 // animates only the focused card, and the HTML moves several pages at once (closeAllPages, and
 // back()+push() in the same tick), keeps an `under` page shifted while it is being closed, and removes
 // pages instantly on stage changes.
-import React, { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { act } from '../actions';
 import { PageHeader, pageHeaderHeight } from '../components/PageHeader';
 import { VIEWS } from '../navigation/registry';
@@ -23,14 +24,17 @@ import { useStore } from '../store';
 import type { LayerPage } from '../store/slices/base';
 import { durations } from '../theme/tokens';
 import { useInsets } from '../theme/useTheme';
-import { easeCss, easeVar, useTransition } from './anim';
+import { easeCss, easeVar, shouldReduceMotion } from './anim';
 import { useAppSize } from './AppSize';
+import { ErrorBoundary } from './ErrorBoundary';
 
 const styles = StyleSheet.create({
   layer: { ...StyleSheet.absoluteFill, zIndex: 50 },
   page: {
     ...StyleSheet.absoluteFill,
-    boxShadow: '-20px 0px 40px -20px rgba(0, 0, 0, 0.25)',
+    ...(Platform.OS === 'ios'
+      ? { boxShadow: '-20px 0px 40px -20px rgba(0, 0, 0, 0.25)' }
+      : { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: 'rgba(0, 0, 0, 0.08)' }),
   },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: '#000' },
   // .page > .scroll{position:absolute;inset:0;padding-bottom:100px}
@@ -40,69 +44,108 @@ const styles = StyleSheet.create({
 
 const noTitle = (): string => '';
 
+const PageScrollContext = createContext<((y: number) => void) | null>(null);
+
+export function usePageScrollTo(): ((y: number) => void) | null {
+  return useContext(PageScrollContext);
+}
+
 /** pageShell(v) for a non-focus view: `.scroll > .ph + v.html`. */
-function StandardPage({ def, props, phBg }: { def: ViewDef; props: ViewProps; phBg: string }): React.JSX.Element {
+const StandardPage = React.memo(function StandardPageImpl({
+  def,
+  props,
+  phBg,
+}: {
+  def: ViewDef;
+  props: ViewProps;
+  phBg: string;
+}): React.JSX.Element {
   const { sat } = useInsets();
   const useTitle = def.useTitle ?? noTitle;
   const title = useTitle(props.arg);
   const { Screen, Action } = def;
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onBack = useCallback(() => act('back'), []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
+  }, []);
+
+  const scrollTo = useCallback((y: number) => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: Math.max(0, y), animated: true });
+    }, 80);
+  }, []);
+
+  const contentStyle = useMemo(() => [styles.scrollContent, { paddingTop: pageHeaderHeight(sat) }], [sat]);
+
   return (
-    <>
-      <ScrollView
+    <PageScrollContext.Provider value={scrollTo}>
+      <KeyboardAvoidingView
         style={styles.scroll}
-        contentContainerStyle={[styles.scrollContent, { paddingTop: pageHeaderHeight(sat) }]}
-        showsVerticalScrollIndicator={false}
-        automaticallyAdjustKeyboardInsets
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled">
-        <Screen {...props} />
-      </ScrollView>
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={contentStyle}
+          showsVerticalScrollIndicator={false}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled">
+          <Screen {...props} />
+        </ScrollView>
+      </KeyboardAvoidingView>
       <PageHeader
         title={title}
-        onBack={() => act('back')}
+        onBack={onBack}
         action={Action ? <Action {...props} /> : undefined}
         bg={phBg}
         sat={sat}
         testID={`page.${props.entryKey}`}
       />
-    </>
+    </PageScrollContext.Provider>
   );
-}
+});
 
-function PageView({ page }: { page: LayerPage }): React.JSX.Element {
+const PageView = React.memo(function PageViewImpl({ page }: { page: LayerPage }): React.JSX.Element | null {
   const { w } = useAppSize();
   const meta = VIEW_META[page.id];
   const def = VIEWS[page.id];
-  // `.in` is added two animation frames after the element is created (L6483)
-  const [entered, setEntered] = useState(false);
+  const reduceMotion = useStore(s => Boolean(s.me?.motion)) || shouldReduceMotion();
+  const tx = useSharedValue(page.under ? -0.18 : page.live ? 1 : 1);
+  const dim = useSharedValue(page.under ? 1 : 0);
+
   useEffect(() => {
-    let b = 0;
-    const a = requestAnimationFrame(() => {
-      b = requestAnimationFrame(() => setEntered(true));
-    });
-    return () => {
-      cancelAnimationFrame(a);
-      cancelAnimationFrame(b);
-    };
-  }, []);
-  // .page.under beats .page.in and the base rule (same specificity, later in the sheet)
-  const x = page.under ? -0.18 : page.live && entered ? 0 : 1;
-  const tx = useTransition(x, durations.page, easeVar);
-  const dim = useTransition(page.under ? 1 : 0, durations.page, easeCss);
+    const targetX = page.under ? -0.18 : page.live ? 0 : 1;
+    const targetDim = page.under ? 1 : 0;
+    const dur = reduceMotion ? 0 : durations.page;
+    tx.value = withTiming(targetX, { duration: dur, easing: easeVar });
+    dim.value = withTiming(targetDim, { duration: dur, easing: easeCss });
+  }, [page.under, page.live, reduceMotion, tx, dim]);
+
   const move = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value * w }] }));
   const dimStyle = useAnimatedStyle(() => ({ opacity: 0.04 * dim.value }));
-  const props: ViewProps = { arg: page.arg, entryKey: page.key };
+  const props = useMemo<ViewProps>(() => ({ arg: page.arg, entryKey: page.key }), [page.arg, page.key]);
+  if (!def || !meta) return null;
   return (
-    <Animated.View style={[styles.page, { backgroundColor: meta.bg }, move]} testID={`page.${page.id}`}>
-      {meta.focus || meta.phBg === null ? (
-        <def.Screen {...props} />
-      ) : (
-        <StandardPage def={def} props={props} phBg={meta.phBg} />
-      )}
+    <Animated.View
+      style={[styles.page, { backgroundColor: meta.bg }, move]}
+      pointerEvents={page.live ? 'auto' : 'none'}
+      testID={`page.${page.id}`}>
+      <ErrorBoundary>
+        {meta.focus || meta.phBg === null ? (
+          <def.Screen {...props} />
+        ) : (
+          <StandardPage def={def} props={props} phBg={meta.phBg} />
+        )}
+      </ErrorBoundary>
       <Animated.View style={[styles.dim, dimStyle]} pointerEvents="none" />
     </Animated.View>
   );
-}
+});
 
 export function PageLayer(): React.JSX.Element {
   const layer = useStore(s => s.layer);

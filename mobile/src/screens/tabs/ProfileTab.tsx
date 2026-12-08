@@ -17,15 +17,23 @@
 //   .me-promo   margin-top 14, padding 16 16 16 18, radius 20, overflow hidden; .me-pmed 118 circle at right/bottom -16
 //   .me-out     46 high, radius 14, shadow 0 0 0 1px #F3D1CE, Inter 600 14.5 #C0392B
 //   .me-foot    margin-top 26, gap 4; .me-flogo 38 radius 12 (logo 24); b 13.5 700; small 11.5 #9AA3AF
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { act } from '../../actions';
 import { Backdrop, Icon, Logo } from '../../components';
 import { PLAN_CAP, PLAN_N } from '../../data';
 import { useAppSize } from '../../shell/AppSize';
 import { useTabScroll } from '../../shell/tabScroll';
+import {
+  computeLiveSyllabusStats,
+  getLiveQuizzesList,
+  getLiveWeeklyStudyData,
+  subscribeLiveHydration,
+} from '../../services/bootstrap';
+import { openSupportContact } from '../../services/accountHelpers';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { computeLiveStreak } from '../../services/studyHelpers';
 import { useStore } from '../../store';
 import { font, Txt, useInsets, usePlan } from '../../theme';
 import { initials } from './homeLogic';
@@ -58,21 +66,16 @@ function Ring({ r, frac, stroke, color, track }: { r: number; frac: number; stro
   );
 }
 
-/** .me-guil: nine concentric circles (alternately dashed), turning once every 120 s. */
+/** .me-guil: nine concentric circles (alternately dashed). */
 function Guilloche(): React.JSX.Element {
-  const p = useSharedValue(0);
-  useEffect(() => {
-    p.value = withRepeat(withTiming(1, { duration: 120000, easing: Easing.linear }), -1);
-  }, [p]);
-  const anim = useAnimatedStyle(() => ({ transform: [{ rotate: `${p.value * 360}deg` }] }));
   return (
-    <Animated.View style={[styles.guil, anim]} pointerEvents="none">
+    <View style={styles.guil} pointerEvents="none">
       <Svg width={330} height={330} viewBox="0 0 300 300">
         {Array.from({ length: 9 }, (_, i) => (
           <Circle key={i} cx={150} cy={150} r={40 + i * 14} fill="none" stroke="#fff" strokeWidth={0.8} strokeDasharray={i % 2 ? [2, 5] : [1, 0]} />
         ))}
       </Svg>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -89,11 +92,35 @@ function Ib({ icon, label, act: a, dot, testID }: { icon: 'pulse' | 'settings'; 
 function Hero(): React.JSX.Element {
   const plan = usePlan();
   const mePlan = useStore(s => s.me.plan);
+  const rawTier = useStore(s => s.me.rawTier);
   const vault = useStore(s => s.me.vault);
   const user = useStore(s => s.user);
+  const sylDone = useStore(s => s.sylDone);
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const weeklyRows = live ? getLiveWeeklyStudyData() : [];
+  const quizzes = live ? getLiveQuizzesList() : [];
+  const sylPct = live ? computeLiveSyllabusStats(sylDone).overallPct : 43;
+  const streakCount = live ? computeLiveStreak(weeklyRows) : 23;
+  const totalMinutes = weeklyRows.reduce((sum, r) => sum + r.studyMinutes, 0);
+  const studiedHoursLabel = live ? `${Math.round(totalMinutes / 60)}h` : '128h';
+  const avgAccuracy = live
+    ? quizzes.length > 0
+      ? Math.round(
+          quizzes.reduce(
+            (sum, q) => sum + (q.score / Math.max(1, q.totalQuestions || q.questions.length || 1)) * 100,
+            0,
+          ) / quizzes.length,
+        )
+      : 0
+    : 71;
+
   const { sat } = useInsets();
   const { w } = useAppSize();
-  const tierIcon = mePlan === 'free' ? 'shield' : mePlan === 'pro' ? 'spark' : 'crown';
+  const isStarter = rawTier === 'starter' && mePlan === 'free';
+  const tierIcon = isStarter ? 'spark' : mePlan === 'free' ? 'shield' : mePlan === 'pro' ? 'spark' : 'crown';
   return (
     <View style={[styles.hero, { paddingTop: sat + 12, backgroundImage: plan === 'free' ? FREE_HERO_BG : PLAN_HERO_BG[plan] }]}>
       <Guilloche />
@@ -107,7 +134,7 @@ function Hero(): React.JSX.Element {
       <View style={styles.id}>
         <Pressable style={styles.av} onPress={() => act('push:account')} accessibilityLabel="Account details" testID="profile.avatar">
           <Svg width={92} height={92} viewBox="0 0 92 92" style={StyleSheet.absoluteFill}>
-            <Ring r={42} frac={0.43} stroke={4} color="#FFD27A" track="rgba(255,255,255,.18)" />
+            <Ring r={42} frac={Math.max(0.05, Math.min(1, sylPct / 100))} stroke={4} color="#FFD27A" track="rgba(255,255,255,.18)" />
           </Svg>
           <View style={styles.avDisc}>
             <Txt style={styles.avT}>{initials(user.name)}</Txt>
@@ -121,10 +148,10 @@ function Hero(): React.JSX.Element {
           <Txt style={styles.mail} numberOfLines={1}>
             {user.email}
           </Txt>
-          <View style={[styles.tier, mePlan === 'pro' && styles.tierPro, mePlan === 'ultimate' && styles.tierUlt]}>
+          <View style={[styles.tier, (mePlan === 'pro' || isStarter) && styles.tierPro, mePlan === 'ultimate' && styles.tierUlt]}>
             <Icon name={tierIcon} size={12} color={mePlan === 'ultimate' ? '#3A2606' : '#fff'} />
             <Txt style={[styles.tierT, mePlan === 'ultimate' && styles.tierUltT]}>
-              {(PLAN_N as unknown as Record<string, string>)[mePlan]}
+              {isStarter ? 'Starter' : ((PLAN_N as unknown as Record<string, string>)[mePlan] ?? PLAN_N.free)}
               {vault ? ' · Vault' : ''}
             </Txt>
           </View>
@@ -133,10 +160,10 @@ function Hero(): React.JSX.Element {
       <View style={styles.stats}>
         {(
           [
-            ['23', 'day streak'],
-            ['43%', 'syllabus'],
-            ['71%', 'accuracy'],
-            ['128h', 'studied'],
+            [String(streakCount), 'day streak'],
+            [`${sylPct}%`, 'syllabus'],
+            [`${avgAccuracy}%`, 'accuracy'],
+            [studiedHoursLabel, 'studied'],
           ] as const
         ).map(([b, s], i) => (
           <View key={s} style={[styles.stat, i > 0 && styles.statLine]}>
@@ -152,8 +179,12 @@ function Hero(): React.JSX.Element {
 
 function Wallet(): React.JSX.Element {
   const M = useStore(s => s.me);
-  const cap = (PLAN_CAP as unknown as Record<string, number>)[M.plan];
-  const planN = (PLAN_N as unknown as Record<string, string>)[M.plan];
+  const credits = Number.isFinite(Number(M.credits)) ? Math.max(0, Math.round(Number(M.credits))) : 0;
+  const isStarter = M.rawTier === 'starter' && M.plan === 'free';
+  const planKey = M.plan in PLAN_CAP ? M.plan : 'free';
+  const cap = isStarter ? 1 : PLAN_CAP[planKey] || PLAN_CAP.free;
+  const planN = isStarter ? 'Starter Monthly' : PLAN_N[planKey] || PLAN_N.free;
+  const frac = cap > 0 ? Math.min(1, credits / cap) : 0;
   return (
     <Pressable style={styles.wallet} onPress={() => act('push:wallet')} testID="profile.wallet">
       <View style={styles.wTop}>
@@ -164,8 +195,14 @@ function Wallet(): React.JSX.Element {
               <Txt style={styles.wkT}>AI credits</Txt>
             </View>
           </View>
-          <Txt style={styles.wB}>{M.credits}</Txt>
-          <Txt style={styles.wSmall}>{M.plan === 'free' ? 'Free tier · no monthly refill' : planN + ' · ' + cap + ' a month'}</Txt>
+          <Txt style={styles.wB}>{credits}</Txt>
+          <Txt style={styles.wSmall}>
+            {isStarter
+              ? 'Starter Monthly · 1 credit a month'
+              : M.plan === 'free'
+                ? 'Free tier · no monthly refill'
+                : planN + ' · ' + cap + ' a month'}
+          </Txt>
         </View>
         <View style={styles.wr}>
           <Svg width={76} height={76} viewBox="0 0 76 76">
@@ -175,10 +212,10 @@ function Wallet(): React.JSX.Element {
                 <Stop offset="1" stopColor="#1B6FB3" />
               </LinearGradient>
             </Defs>
-            <Ring r={32} frac={M.credits / cap} stroke={6} color="url(#meWg)" track="#EEF2F7" />
+            <Ring r={32} frac={frac} stroke={6} color="url(#meWg)" track="#EEF2F7" />
           </Svg>
           <View style={styles.wrC}>
-            <Txt style={styles.wrT}>{Math.min(100, Math.round((M.credits / cap) * 100))}%</Txt>
+            <Txt style={styles.wrT}>{Math.min(100, Math.round(frac * 100))}%</Txt>
           </View>
         </View>
       </View>
@@ -224,6 +261,7 @@ function Promo(): React.JSX.Element | null {
 function ProfileTab(): React.JSX.Element {
   const scroll = useTabScroll('profile');
   const M = useStore(s => s.me);
+  const credits = Number.isFinite(Number(M.credits)) ? Math.max(0, Math.round(Number(M.credits))) : 0;
   const lang = useStore(s => s.lang);
   return (
     <ScrollView {...scroll} style={styles.pane} contentContainerStyle={styles.content} testID="profile.scroll">
@@ -238,7 +276,7 @@ function ProfileTab(): React.JSX.Element {
           title="Credits & plan"
           sub="Display name, balance and credit ledger"
           onPress={() => act('push:wallet')}
-          right={<MePill>{M.credits}</MePill>}
+          right={<MePill>{credits}</MePill>}
           testID="profile.credits"
         />
       </MeGrp>
@@ -265,7 +303,18 @@ function ProfileTab(): React.JSX.Element {
       </MeGrp>
       <MeGrp title="Preferences">
         <MeRow first icon="settings" c="#475467" title="App settings" sub="Haptics, notifications, data saver" onPress={() => act('push:settings')} testID="profile.appSettings" />
-        <MeRow icon="sliders" c="#1B8AD3" title="Study preferences" sub="6 h a day · The Hindu" onPress={() => act('sheet:prefs')} testID="profile.prefs" />
+        <MeRow
+          icon="sliders"
+          c="#1B8AD3"
+          title="Study preferences"
+          sub={
+            M.studyGoal || M.preferredPaper
+              ? `${M.studyGoal || '6 h'} a day · ${M.preferredPaper || 'The Hindu'}`
+              : '6 h a day · The Hindu'
+          }
+          onPress={() => act('sheet:prefs')}
+          testID="profile.prefs"
+        />
         <MeRow
           icon="language"
           c="#C8622B"
@@ -282,7 +331,19 @@ function ProfileTab(): React.JSX.Element {
       <MeGrp title="Legal & help">
         <MeRow first icon="shield" c="#3B5BCC" title="Privacy Policy" sub="How your data is collected and used" onPress={() => act('push:legal:privacy')} testID="profile.privacy" />
         <MeRow icon="doc" c="#3B5BCC" title="Terms & Conditions" sub="The rules for using PrepAssist" onPress={() => act('push:legal:terms')} testID="profile.terms" />
-        <MeRow icon="help" c="#0A97B8" title="Help & support" sub="Chat with our team" onPress={() => act('toast:Support chat would open here')} testID="profile.help" />
+        <MeRow
+          icon="help"
+          c="#0A97B8"
+          title="Help & support"
+          sub="Chat with our team"
+          onPress={() => {
+            openSupportContact();
+            if (!isLiveSession() || isDemoHarnessMode()) {
+              act('toast:Support chat would open here');
+            }
+          }}
+          testID="profile.help"
+        />
         <MeRow icon="refresh" c="#E8890C" title="Replay intro" sub="Watch the book open again" onPress={() => act('jump:book')} testID="profile.replay" />
         <MeRow icon="flag" c="#1B8AD3" title="One more step" sub="A reminder of why you started" onPress={() => act('push:onestep')} testID="profile.onestep" />
       </MeGrp>

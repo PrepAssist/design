@@ -30,11 +30,13 @@ import { act } from '../../actions';
 import { Backdrop, Icon } from '../../components';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
 import { easeCss, useTransition } from '../../shell/anim';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { getS, useStore } from '../../store';
+import type { X4Scan } from '../../store/slices/library';
 import { font, useInsets, Txt } from '../../theme';
 import { registerReader } from './xray/readerBridge';
-import { setX4 } from './xray/x4Actions';
-import { initials, ringDash, scanBy, subC, subN, sumInfo } from './xray/x4';
+import { setX4, startXrayRealtimeSync } from './xray/x4Actions';
+import { countScanTerms, initials, ringDash, scanBy, subC, subN, sumInfo } from './xray/x4';
 import { XrayPara } from './xray/XrayPara';
 
 const PAPER = '#F4F1EA';
@@ -67,17 +69,29 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
 
   const x4 = useStore(s => s.x4);
   const list = useStore(s => s.XSC);
-  const sc = scanBy(x4.scan === init.scan ? x4.scan : init.scan, list);
-  const cur = x4.scan === init.scan ? x4.cur : init.cur;
-  const c = subC(sc.s);
-  const nT = Object.keys(sc.terms).length;
-  const n = sc.ins.length;
+  const sc = scanBy(x4.scan || init.scan, list);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const uid = getCurrentUid();
+  const activeSubjectSlug = sc?.s || x4.sub || 'polity';
+
+  useEffect(() => {
+    if (!live || !uid) return;
+    return startXrayRealtimeSync(uid, activeSubjectSlug);
+  }, [live, uid, activeSubjectSlug]);
+
+  const nT = countScanTerms(sc);
+  const insList = sc?.ins ?? [];
+  const n = insList.length;
+  const rawCur = x4.scan === init.scan ? x4.cur : init.cur;
+  const cur = n > 0 ? Math.max(0, Math.min(n - 1, rawCur)) : 0;
+  const c = subC(sc?.s || 'polity');
   const sum = sumInfo(sc, x4.seen);
 
   // ---- scroll: progress bar, .solid header, scroll spy (x4Mount L9934-L9948) ----
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [prog, setProg] = useState(0);
   const [solid, setSolid] = useState(false);
+  const [showReadyBanner, setShowReadyBanner] = useState(() => Boolean((sc as X4Scan | undefined)?.isNew));
   const geo = useRef({ art: 0, tx: 0, paras: {} as Record<number, number>, lines: {} as Record<number, Record<number, number>>, viewH: 0, contentH: 0, y: 0 });
   const raf = useRef(0);
 
@@ -92,13 +106,19 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
     return out;
   }, []);
 
+  const handleParaInsightLines = useCallback((paraIdx: number, tops: Record<number, number>) => {
+    geo.current.lines[paraIdx] = tops;
+  }, []);
+
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>): void => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const g = geo.current;
     g.y = contentOffset.y;
     const p = contentSize.height - layoutMeasurement.height;
-    setProg(p > 0 ? Math.min(100, (contentOffset.y / p) * 100) : 0);
-    setSolid(contentOffset.y > 8);
+    const nextProg = p > 0 ? Math.min(100, (contentOffset.y / p) * 100) : 0;
+    setProg(prev => (Math.abs(prev - nextProg) >= 4 || nextProg === 0 || nextProg === 100 ? nextProg : prev));
+    const nextSolid = contentOffset.y > 8;
+    setSolid(prev => (prev === nextSolid ? prev : nextSolid));
     if (raf.current || getS().x4.lock) return;
     raf.current = requestAnimationFrame(() => {
       raf.current = 0;
@@ -136,6 +156,33 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
 
   const hdrH = 56 + sat;
 
+  if (!sc) {
+    return (
+      <View style={styles.x4r} testID="xray">
+        <View style={[styles.top, { height: hdrH, paddingTop: sat + 8 }]}>
+          <Pressable style={styles.ib} onPress={() => act('back')} accessibilityLabel="Back" testID="xray.back">
+            <Icon name="back" color="#14161C" />
+          </Pressable>
+          <View style={styles.tt}>
+            <Txt style={[styles.ttSmall, { color: c }]}>X-Ray Reader</Txt>
+            <Txt style={styles.ttB} numberOfLines={1}>
+              No scan selected
+            </Txt>
+          </View>
+          <View style={styles.ib} />
+        </View>
+        <View style={styles.emptyWrap}>
+          <Txt style={styles.emptyTitle}>
+            No X-Ray scan loaded
+          </Txt>
+          <Txt style={styles.emptySub}>
+            Upload a newspaper page, note, or PDF from X-Ray Reading to inspect key insights and terms.
+          </Txt>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.x4r} testID="xray">
       <ScrollView
@@ -143,7 +190,7 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
         style={StyleSheet.absoluteFill}
         stickyHeaderIndices={[0]}
         onScroll={onScroll}
-        scrollEventThrottle={16}
+        scrollEventThrottle={64}
         showsVerticalScrollIndicator={false}
         onLayout={e => (geo.current.viewH = e.nativeEvent.layout.height)}
         testID="xray.scroll">
@@ -188,6 +235,15 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
               <Txt style={styles.metaTx}>{`${sc.min} min read`}</Txt>
             </View>
           </View>
+          {showReadyBanner && (sc as X4Scan).isNew ? (
+            <View style={styles.readyBanner} testID="xray.readyBanner">
+              <Icon name="check" size={14} color="#2F8A4A" />
+              <Txt style={styles.readyBannerTx}>Extraction complete — tap any yellow sentence or blue term.</Txt>
+              <Pressable hitSlop={8} onPress={() => setShowReadyBanner(false)} accessibilityLabel="Dismiss">
+                <Icon name="close" size={14} color="#2F8A4A" />
+              </Pressable>
+            </View>
+          ) : null}
           {x4.coach ? (
             <View style={styles.coach}>
               <Icon name="spark" size={15} color="#C99B1A" />
@@ -204,28 +260,29 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
             </View>
           ) : null}
           <View onLayout={(e: LayoutChangeEvent) => (geo.current.tx = e.nativeEvent.layout.y)}>
-            {sc.paras.map((p, k) => (
+            {(sc.paras ?? []).map((p, k) => (
               <View key={k} onLayout={(e: LayoutChangeEvent) => (geo.current.paras[k] = e.nativeEvent.layout.y)}>
                 <XrayPara
                   para={p}
+                  paraIndex={k}
                   scanId={sc.id}
                   seen={x4.seen}
                   cur={cur}
                   lens={x4.lens}
                   fs={x4.fs}
-                  onInsightLines={tops => (geo.current.lines[k] = tops)}
+                  onParaInsightLines={handleParaInsightLines}
                 />
               </View>
             ))}
           </View>
-          {sc.by ? (
+          {sc.by?.length ? (
             <View style={styles.by}>
               <View style={styles.byAv}>
-                <Txt style={styles.byAvTx}>{initials(sc.by[0])}</Txt>
+                <Txt style={styles.byAvTx}>{initials(sc.by[0] || '')}</Txt>
               </View>
               <View style={styles.byD}>
                 <Txt style={styles.byB}>{sc.by[0]}</Txt>
-                <Txt style={styles.bySmall}>{sc.by[1]}</Txt>
+                <Txt style={styles.bySmall}>{sc.by[1] || ''}</Txt>
               </View>
             </View>
           ) : null}
@@ -237,7 +294,7 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
           <View style={styles.ring}>
             <Svg width={52} height={52} viewBox="0 0 52 52">
               <Circle cx={26} cy={26} r={21} fill="none" stroke="rgba(255,255,255,.15)" strokeWidth={5} />
-              <Circle cx={26} cy={26} r={21} fill="none" stroke="#FFE27A" strokeWidth={5} strokeLinecap="round" strokeDasharray={ringDash(sum.s / sum.n)} transform="rotate(-90 26 26)" />
+              <Circle cx={26} cy={26} r={21} fill="none" stroke="#FFE27A" strokeWidth={5} strokeLinecap="round" strokeDasharray={ringDash(sum.n > 0 ? sum.s / sum.n : 0)} transform="rotate(-90 26 26)" />
             </Svg>
             <Txt style={styles.ringB}>{`${sum.s}/${sum.n}`}</Txt>
           </View>
@@ -276,17 +333,17 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
       <View style={[styles.dockWrap, { bottom: sab + 16 }]} pointerEvents="box-none">
         <View style={styles.dock} testID="xray.dock">
           <Backdrop px={16} tint="rgba(255, 255, 255, 0.94)" />
-          <Pressable style={[styles.dockB, cur === 0 && styles.dockOff]} disabled={cur === 0} onPress={() => act('x4Nav', '-1')} accessibilityLabel="Previous insight" testID="xray.dock.prev">
+          <Pressable style={[styles.dockB, (n === 0 || cur <= 0) && styles.dockOff]} disabled={n === 0 || cur <= 0} onPress={() => act('x4Nav', '-1')} accessibilityLabel="Previous insight" testID="xray.dock.prev">
             <Icon name="chevl" size={18} color="#5B6472" />
           </Pressable>
-          <Pressable style={styles.mid} onPress={() => act('x4Open')} accessibilityLabel={`Open insight ${cur + 1} of ${n}`} testID="xray.dock.open">
+          <Pressable style={styles.mid} disabled={n === 0} onPress={() => act('x4Open')} accessibilityLabel={`Open insight ${n > 0 ? cur + 1 : 0} of ${n}`} testID="xray.dock.open">
             <View style={styles.dl}>
               <Txt style={styles.dlTx}>{'Insight '}</Txt>
-              <Txt style={styles.dlB}>{cur + 1}</Txt>
+              <Txt style={styles.dlB}>{n > 0 ? cur + 1 : 0}</Txt>
               <Txt style={styles.dlTx}>{`/${n}`}</Txt>
             </View>
             <View style={styles.dd}>
-              {sc.ins.map((_, i) => (
+              {insList.map((_, i) => (
                 <DockDot key={i} state={i === cur ? 'c' : x4.seen[sc.id + ':' + i] ? 's' : ''} />
               ))}
             </View>
@@ -294,7 +351,7 @@ function XrayScreen({ arg }: ViewProps): React.JSX.Element {
               <Icon name="spark" size={18} color="#3D2E00" />
             </View>
           </Pressable>
-          <Pressable style={[styles.dockB, cur === n - 1 && styles.dockOff]} disabled={cur === n - 1} onPress={() => act('x4Nav', '1')} accessibilityLabel="Next insight" testID="xray.dock.next">
+          <Pressable style={[styles.dockB, (n === 0 || cur >= n - 1) && styles.dockOff]} disabled={n === 0 || cur >= n - 1} onPress={() => act('x4Nav', '1')} accessibilityLabel="Next insight" testID="xray.dock.next">
             <Icon name="chev" size={18} color="#5B6472" />
           </Pressable>
         </View>
@@ -462,6 +519,20 @@ const styles = StyleSheet.create({
   dd: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
   dot: { height: 6, borderRadius: 3 },
   dO: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#FFE27A', alignItems: 'center', justifyContent: 'center' },
+  emptyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
+  emptyTitle: { ...font('book', 500), fontSize: 19, color: '#14161C', textAlign: 'center' },
+  emptySub: { fontSize: 13, lineHeight: 19, color: '#7A8494', marginTop: 6, textAlign: 'center' },
+  readyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingVertical: 9,
+    paddingHorizontal: 11,
+    borderRadius: 12,
+    backgroundColor: '#EAF7EE',
+  },
+  readyBannerTx: { ...font('sans', 600), flex: 1, fontSize: 12, lineHeight: 17, color: '#22703A' },
 });
 
 const view: ViewDef = {

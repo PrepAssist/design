@@ -54,4 +54,5 @@ bindBase(act, fns);
 installShellHooks(areas.map(a => a.hooks));
 
 export type { CrossFns, Handler, HandlerMap, ShellHooks } from './types';
+export { resolveInteractiveToolAction } from './base';
 export const __areasForTest = { arrival, tabs, practice, study, library, account, base: { handlers: baseHandlers } };

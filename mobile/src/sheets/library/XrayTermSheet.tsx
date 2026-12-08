@@ -14,7 +14,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Circ, Icon, SheetGrab } from '../../components';
 import type { SheetProps } from '../../navigation/routes';
-import { scanBy, subN, termCount } from '../../screens/library/xray/x4';
+import { lookupTermDef, scanBy, subN, termCount } from '../../screens/library/xray/x4';
 import { useStore } from '../../store';
 import { font, Txt, useInsets } from '../../theme';
 
@@ -24,8 +24,9 @@ function XrayTermSheet({ arg }: SheetProps): React.JSX.Element {
   const list = useStore(s => s.XSC);
   const k = arg ?? '';
   const sc = scanBy(scan, list);
-  const T = sc.terms[k] || ['', 'Definition coming soon.', ''];
+  const T = lookupTermDef(sc, k);
   const n = termCount(sc, k);
+  const subjLabel = subN(sc?.s || 'polity');
   return (
     <>
       <SheetGrab />
@@ -51,14 +52,14 @@ function XrayTermSheet({ arg }: SheetProps): React.JSX.Element {
         ) : null}
         <View style={s.m}>
           <Icon name="xray" size={14} color="#8A93A0" />
-          <Txt style={s.mTx}>{`Appears ${n} time${n > 1 ? 's' : ''} in this article · ${subN(sc.s)}`}</Txt>
+          <Txt style={s.mTx}>{`Appears ${n} time${n === 1 ? '' : 's'} in this article · ${subjLabel}`}</Txt>
         </View>
         <View style={s.a}>
           <Pressable style={[s.btn, s.btn1]} onPress={() => act('x4Flash', encodeURIComponent(k))} testID="xrayTerm.flash">
             <Icon name="layers" size={16} color="#FFFFFF" />
             <Txt style={[s.btnTx, s.btnTx1]}>Add to flashcards</Txt>
           </Pressable>
-          <Pressable style={s.btn} onPress={() => act('x4Ask')} testID="xrayTerm.ask">
+          <Pressable style={s.btn} onPress={() => act('x4Ask', encodeURIComponent(k))} testID="xrayTerm.ask">
             <Icon name="spark" size={16} color="#14161C" />
             <Txt style={s.btnTx}>Ask the mentor</Txt>
           </Pressable>

@@ -12,7 +12,29 @@ export interface BuyItem {
 
 /** buyItem(kind, id): a PLANS entry, or a credit pack built from PACKS[+id]. */
 export function buyItem(kind: string, id: string): BuyItem | undefined {
-  if (kind === 'plan') return PLANS.find(p => p.id === id);
+  if (kind === 'plan') {
+    if (id === 'starter') {
+      return {
+        id: 'starter',
+        n: 'Starter Monthly',
+        kind: 'Monthly plan',
+        p: 10,
+        credits: 1,
+        ic: 'spark',
+      };
+    }
+    return PLANS.find(p => p.id === id);
+  }
+  if (Number(id) === -1 || id === '1cr') {
+    return {
+      id: 'pack',
+      n: '1 AI credit',
+      kind: 'One-time credit pack',
+      p: 10,
+      credits: 1,
+      ic: 'bolt',
+    };
+  }
   const k = PACKS[Number(id)];
   if (!k) return undefined;
   return {

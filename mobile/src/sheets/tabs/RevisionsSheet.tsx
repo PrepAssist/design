@@ -10,37 +10,49 @@ import { StyleSheet } from 'react-native';
 import { act } from '../../actions';
 import { Btn, Icon, SheetFrame, SheetList, SheetListItem } from '../../components';
 import { REVISIONS, SUBJ } from '../../data';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { getLiveRevisions } from '../../services/studyHelpers';
 import { useStore } from '../../store';
 import { cssColor, palettes, Txt, useTheme } from '../../theme';
 
 function RevisionsSheet(): React.JSX.Element {
   const done = useStore(s => s.revDone);
+  const nt = useStore(s => s.NT);
   const t = useTheme();
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const items = live ? getLiveRevisions(nt) : REVISIONS;
   return (
     <SheetFrame title="Due for revision" testID="sheet.revisions">
       <Txt style={styles.p}>Spaced repetition picks these so you revise just before you’d forget.</Txt>
-      <SheetList>
-        {REVISIONS.map(r => (
-          <SheetListItem
-            key={r.id}
-            title={r.t}
-            subtitle={r.d}
-            icon={done.has(r.id) ? 'check' : 'layers'}
-            iconColor={cssColor(SUBJ[r.s].c, t)}
-            titleStyle={done.has(r.id) ? styles.done : undefined}
-            after={<Icon name="chev" />}
-            onPress={() => act('revDo', r.id)}
-            testID={`sheet.revisions.${r.id}`}
-          />
-        ))}
-      </SheetList>
-      <Btn variant="ink" wide label="Revise all as flashcards" onPress={() => act('revAll')} style={styles.btn} testID="sheet.revisions.all" />
+      {items.length === 0 ? (
+        <Txt style={styles.empty}>No revisions due right now. Notes with new updates will appear here for quick review.</Txt>
+      ) : (
+        <>
+          <SheetList>
+            {items.map(r => (
+              <SheetListItem
+                key={r.id}
+                title={r.t}
+                subtitle={r.d}
+                icon={done.has(r.id) ? 'check' : 'layers'}
+                iconColor={cssColor((SUBJ[r.s] || SUBJ.polity).c, t)}
+                titleStyle={done.has(r.id) ? styles.done : undefined}
+                after={<Icon name="chev" />}
+                onPress={() => act('revDo', r.id)}
+                testID={`sheet.revisions.${r.id}`}
+              />
+            ))}
+          </SheetList>
+          <Btn variant="ink" wide label="Revise all as flashcards" onPress={() => act('revAll')} style={styles.btn} testID="sheet.revisions.all" />
+        </>
+      )}
     </SheetFrame>
   );
 }
 
 const styles = StyleSheet.create({
   p: { color: palettes.free.muted, fontSize: 13.5, lineHeight: 19.575, marginBottom: 6 },
+  empty: { color: palettes.free.muted, fontSize: 13.5, lineHeight: 19.575, marginTop: 10 },
   done: { textDecorationLine: 'line-through', color: palettes.free.muted },
   btn: { marginTop: 16 },
 });

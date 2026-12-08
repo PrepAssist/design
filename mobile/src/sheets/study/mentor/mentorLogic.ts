@@ -5,6 +5,20 @@
 // markup into blocks for MentorAnswer.tsx. reply.test.ts runs the HTML's own reply() against this one.
 import { ARTICLES, QUIZ } from '../../../data';
 import type { ArticlesItem } from '../../../data';
+import {
+  computeLiveSyllabusStats,
+  findLiveArticleById,
+  getActiveEvaluation,
+  getLiveCloudNotesMap,
+  getLiveEvaluations,
+  getLiveMindmapById,
+  getLiveNotesSystem,
+  getLiveWeeklyStudyData,
+} from '../../../services/bootstrap';
+import { getActiveQuizMeta, getActiveQuizQuestions } from '../../../services/quizHelpers';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import { computeLiveStreak, pickLiveActiveCourse } from '../../../services/studyHelpers';
+import { getS } from '../../../store';
 
 /** What ctx() returns (L6837-L6844), stored as S.mctx. */
 export interface MentorCtx {
@@ -13,6 +27,8 @@ export interface MentorCtx {
   p: readonly string[];
   /** The article on screen (k === 'article'). */
   a?: ArticlesItem;
+  /** Live study telemetry summary appended to AI Mentor prompts. */
+  detail?: string;
 }
 
 /** The parts of S that ctx() and reply() read. */
@@ -27,9 +43,143 @@ export interface MentorState {
 export function ctx(S: MentorState): MentorCtx {
   const top = S.stack[S.stack.length - 1];
   const base = ['Explain Article 32 simply.', 'How should I revise Polity in 15 days?', 'Why was my Mains answer weak?'];
+
+  if (isLiveSession() && !isDemoHarnessMode()) {
+    const st = getS();
+    const cloudNotes = Object.values(getLiveCloudNotesMap());
+    const notesCount = cloudNotes.length || Object.values(st.NT || {}).reduce((acc, arr) => acc + arr.length, 0);
+    const sylStats = computeLiveSyllabusStats(st.sylDone || {});
+    const streak = computeLiveStreak(getLiveWeeklyStudyData());
+    const evals = getLiveEvaluations();
+    const activeEv = getActiveEvaluation() ?? evals[0] ?? null;
+    const statsDetail = `Notes: ${notesCount}, Syllabus coverage: ${sylStats.overallPct}%, Streak: ${streak} day${streak === 1 ? '' : 's'}, Mains evals: ${evals.length}`;
+
+    if (top) {
+      if (top.id === 'quiz' && S.quiz) {
+        const liveQs = getActiveQuizQuestions();
+        const q = liveQs[S.quiz.i] ?? liveQs[0];
+        const meta = getActiveQuizMeta();
+        return {
+          k: 'quiz',
+          label: S.quiz.showRes
+            ? `Quiz results · ${meta?.title || q?.topic || 'Prelims'}`
+            : `Question ${S.quiz.i + 1} · ${q?.sub || q?.topic || 'Polity'}`,
+          p: S.quiz.showRes
+            ? ['Explain my mistakes in this quiz', 'How can I improve my Prelims accuracy?', 'Create a revision plan for these topics']
+            : ['Explain this question simply', 'Give me 3 similar questions', 'What is the UPSC trap here?'],
+          detail: q ? `Active question: ${q.q} | ${statsDetail}` : statsDetail,
+        };
+      }
+      if (top.id === 'article') {
+        const a = top.arg ? findLiveArticleById(top.arg) : undefined;
+        if (!a) return { k: 'article', label: 'Current Affairs', p: base, detail: statsDetail };
+        return {
+          k: 'article',
+          a,
+          label: 'Article · ' + a.t.split(' ').slice(0, 4).join(' ') + '…',
+          p: ['Summarise this for Prelims', 'What’s the Mains angle?', 'Link this to GS syllabus'],
+          detail: `Article: ${a.t} (${a.gs} · ${a.topic}). ${statsDetail}`,
+        };
+      }
+      if (top.id === 'mainsResult') {
+        const ev = (top.arg ? evals.find(e => e.id === top.arg) : undefined) ?? activeEv;
+        if (ev) {
+          return {
+            k: 'mains',
+            label: `Evaluation · ${ev.paper} (${ev.score}/${ev.maxScore})`,
+            p: [
+              `Why did my answer on "${ev.question.slice(0, 48)}…" score ${ev.score}/${ev.maxScore}?`,
+              'Rewrite my introduction',
+              'Suggest value-addition points',
+            ],
+            detail: `Question: ${ev.question} | Score: ${ev.score}/${ev.maxScore} | Remark: ${ev.examinerRemark || ''} | ${statsDetail}`,
+          };
+        }
+        return { k: 'mains', label: 'Mains Evaluation', p: base, detail: statsDetail };
+      }
+      if (top.id === 'mains') {
+        const mvQ = st.mv?.q?.trim();
+        return {
+          k: 'mains',
+          label: mvQ ? `Mains · ${mvQ.split(' ').slice(0, 4).join(' ')}…` : 'Mains Answer Writing',
+          p: ['Help me structure this Mains answer', 'Suggest key cases & data points', 'How to write a crisp conclusion?'],
+          detail: mvQ ? `Drafting question: ${mvQ} | ${statsDetail}` : statsDetail,
+        };
+      }
+      if (top.id === 'ntNote' || top.id === 'note') {
+        const note = top.arg ? getLiveCloudNotesMap()[top.arg] : undefined;
+        return {
+          k: 'note',
+          label: note ? `Note · ${note.title.split(' ').slice(0, 4).join(' ')}…` : 'Your study notes',
+          p: ['Summarise this note for revision', 'Generate 3 Prelims traps from this topic', 'What is the Mains angle?'],
+          detail: note ? `Note: ${note.title} (${note.subject}). ${statsDetail}` : statsDetail,
+        };
+      }
+      if (top.id === 'note2') {
+        const comp = top.arg ? getLiveNotesSystem().find(n => n.id === top.arg) : undefined;
+        return {
+          k: 'note2',
+          label: comp ? `Compendium · ${comp.title.split(' ').slice(0, 4).join(' ')}…` : 'Study Compendium',
+          p: ['Summarise key takeaways', 'Link this to PYQs', 'How should I revise this?'],
+          detail: comp ? `Compendium: ${comp.title} (${comp.subject}). ${statsDetail}` : statsDetail,
+        };
+      }
+      if (top.id === 'mindmap') {
+        const mm = top.arg ? getLiveMindmapById(top.arg) : undefined;
+        return {
+          k: 'mindmap',
+          label: mm ? `Mindmap · ${mm.topic}` : 'AI Mindmap',
+          p: ['Explain the core connections here', 'Add Mains value-addition points', 'Quiz me on this topic'],
+          detail: mm ? `Mindmap topic: ${mm.topic}. ${statsDetail}` : statsDetail,
+        };
+      }
+      if (top.id === 'syllabus') {
+        return {
+          k: 'syllabus',
+          label: `Syllabus · ${sylStats.overallPct}% covered`,
+          p: ['Which syllabus topics should I prioritize?', 'How do I reach 90% coverage?', 'Suggest a 15-day revision plan'],
+          detail: statsDetail,
+        };
+      }
+      if (top.id === 'lesson') {
+        const course = pickLiveActiveCourse();
+        return {
+          k: 'lesson',
+          label: course ? `Lesson · ${course.title.split(' ').slice(0, 4).join(' ')}…` : 'Your course',
+          p: base,
+          detail: course ? `Course: ${course.title} (${course.pct}% complete). ${statsDetail}` : statsDetail,
+        };
+      }
+      if (top.id === 'xray') {
+        const scan = st.XSC.find(x => x.id === st.x4.scan);
+        return {
+          k: 'xray',
+          label: scan ? `X-Ray · ${scan.t.split(' ').slice(0, 4).join(' ')}…` : 'X-Ray Reader',
+          p: base,
+          detail: scan ? `X-Ray scan: ${scan.t}. ${statsDetail}` : statsDetail,
+        };
+      }
+    }
+
+    const liveTabs: Record<string, string> = {
+      home: streak > 0 ? `Today’s plan · ${streak}-day streak` : 'Today’s study plan',
+      learn: `Your library · ${notesCount} note${notesCount === 1 ? '' : 's'}`,
+      practice: evals.length > 0 ? `Practice · ${evals.length} Mains evals` : 'Practice & Prelims',
+      current: 'Today’s current affairs',
+      menu: `Your toolkit · ${sylStats.overallPct}% syllabus`,
+      profile: `Your progress · ${sylStats.overallPct}% syllabus`,
+    };
+    return {
+      k: S.tab,
+      label: liveTabs[S.tab] || 'PrepAssist',
+      p: base,
+      detail: statsDetail,
+    };
+  }
+
   if (top) {
-    if (top.id === 'quiz' && S.quiz) { const q = QUIZ[S.quiz.i]; return { k: 'quiz', label: S.quiz.showRes ? 'Your quiz results · Writs' : `Question ${S.quiz.i + 1} · ${q.sub}`, p: S.quiz.i === 0 ? ['Why is statement 3 wrong?', 'Explain Article 32 simply.', 'Give me 3 similar questions'] : ['Explain this question simply', 'Give me 3 similar questions', 'Explain Article 32 simply.'] }; }
-    if (top.id === 'article') { const a = ARTICLES.find(x => x.id === top.arg) as ArticlesItem; return { k: 'article', a, label: 'Article · ' + a.t.split(' ').slice(0, 4).join(' ') + '…', p: ['Summarise this for Prelims', 'What’s the Mains angle?', 'Explain Article 32 simply.'] }; }
+    if (top.id === 'quiz' && S.quiz) { const q = QUIZ[S.quiz.i] ?? QUIZ[0]; return { k: 'quiz', label: S.quiz.showRes ? 'Your quiz results · Writs' : `Question ${S.quiz.i + 1} · ${q?.sub || 'Polity'}`, p: S.quiz.i === 0 ? ['Why is statement 3 wrong?', 'Explain Article 32 simply.', 'Give me 3 similar questions'] : ['Explain this question simply', 'Give me 3 similar questions', 'Explain Article 32 simply.'] }; }
+    if (top.id === 'article') { const a = ARTICLES.find(x => x.id === top.arg); if (!a) return { k: 'article', label: 'Current Affairs', p: base }; return { k: 'article', a, label: 'Article · ' + a.t.split(' ').slice(0, 4).join(' ') + '…', p: ['Summarise this for Prelims', 'What’s the Mains angle?', 'Explain Article 32 simply.'] }; }
     if (top.id === 'mainsResult' || top.id === 'mains') return { k: 'mains', label: 'Your evaluation · Article 32 answer', p: ['Why was my Mains answer weak?', 'Rewrite my introduction', 'How should I revise Polity in 15 days?'] };
     if (top.id === 'lesson' || top.id === 'mindmap' || top.id === 'xray') return { k: 'lesson', label: 'Lecture 4 · Constitutional Remedies', p: base };
   }
@@ -41,8 +191,8 @@ export function ctx(S: MentorState): MentorCtx {
 export function reply(q: string, S: MentorState): string {
   const s = q.toLowerCase(); const c: { a?: ArticlesItem } = S.mctx || {};
   if (/statement 3|explain this question/.test(s) && S.quiz) {
-    const qq = QUIZ[S.quiz.i];
-    return `<h5>${/statement 3/.test(s) ? 'Statement 3 flips the real relationship' : 'Here’s the question, unpacked'}</h5><p>${qq.ex}</p><p><b>The trap:</b> UPSC often swaps “wider” and “narrower”. Remember it as <i>“226 is the bigger number — and the bigger power.”</i></p><div class="acts"><button class="chip" data-act="mentorAsk:Give me 3 similar questions">3 similar questions</button><button class="chip" data-act="push:mindmap">Open mindmap</button></div>`;
+    const qq = QUIZ[S.quiz.i] ?? QUIZ[0];
+    return `<h5>${/statement 3/.test(s) ? 'Statement 3 flips the real relationship' : 'Here’s the question, unpacked'}</h5><p>${qq?.ex || ''}</p><p><b>The trap:</b> UPSC often swaps “wider” and “narrower”. Remember it as <i>“226 is the bigger number — and the bigger power.”</i></p><div class="acts"><button class="chip" data-act="mentorAsk:Give me 3 similar questions">3 similar questions</button><button class="chip" data-act="push:mindmap">Open mindmap</button></div>`;
   }
   if (/article 32|art\.? ?32/.test(s)) return `<h5>Article 32, in one line</h5><p>If the State violates one of your Fundamental Rights, you can go <b>straight to the Supreme Court</b> — and that right to go is itself a Fundamental Right.</p>
     <p>Think of Fundamental Rights as a lock, and Article 32 as the key the Constitution hands every citizen. Without the key, the lock means little — which is why Dr Ambedkar called it the “heart and soul” of the Constitution.</p>

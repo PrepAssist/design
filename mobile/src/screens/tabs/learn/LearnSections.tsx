@@ -22,17 +22,22 @@
 //   .l-h        h2 Inter 700 18/21.6; button Inter 600 13.5 #1B8AD3 (3 below the h2 top: baseline)
 //   .l-cv       150 high radius 4 10 10 4, padding 12 10 10 14, linear(165deg, color-mix(--c 72%, #fff), --c 55%, color-mix(--c 70%, #0B1530)), shadow 0 12 20 -14 --c
 //   .lx-more    3 columns gap 8; buttons padding 14 6 12 radius 18 #fff ring #E6EBF1, gap 8; span 38 radius 12 color-mix(--tc 12%, #fff); b Inter 700 11.5/14.375 #25272D; .all #14161C
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import Svg, { Defs, Pattern, Rect } from 'react-native-svg';
 import { act } from '../../../actions';
 import { Icon, Logo } from '../../../components';
 import type { IconName } from '../../../icons/iconPaths.generated';
 import { COURSES, MT, NOTESYS, SUBJ } from '../../../data';
+import { getLiveCourseProgress, getLiveCourses, getLiveNotesSystem, subscribeLiveHydration } from '../../../services/bootstrap';
+import { calculateStorageLimit } from '../../../services/credits';
+import { isDemoHarnessMode, isLiveSession } from '../../../services/session';
+import { isLiveAiQuizLoading, subscribeLiveAiQuizLoading } from '../../../services/studyHelpers';
 import { useStore } from '../../../store';
 import { cssColor, font, Txt, useTheme } from '../../../theme';
-import { mAct, mix, seenN, subN, vaultMB } from './learnLogic';
+import { Spin } from '../../study/pages/PlanParts';
+import { liveVaultMB, mAct, mix, seenN, subN, vaultMB } from './learnLogic';
 import { TrackerPeek } from './TrackerPeek';
 
 const INK = '#14161C';
@@ -58,9 +63,56 @@ function LxHead({ i, eb, title, a, onPress, btn }: { i: number; eb: string; titl
 
 // ---------------------------------------------------------------- 01 Notes
 
+function resolveSubjHex(subject: string): string {
+  const s = (subject || '').toLowerCase();
+  if (s.includes('econ')) return SUBJ.eco.hex;
+  if (s.includes('hist') || s.includes('art')) return SUBJ.history.hex;
+  if (s.includes('geo')) return SUBJ.geo.hex;
+  if (s.includes('env')) return SUBJ.env.hex;
+  if (s.includes('sci') || s.includes('tech')) return SUBJ.snt.hex;
+  if (s.includes('ethic')) return SUBJ.ethics.hex;
+  if (s.includes('ir') || s.includes('inter')) return SUBJ.ir.hex;
+  return SUBJ.polity.hex;
+}
+
 export function NotesSection(): React.JSX.Element {
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
   const nsRead = useStore(s => s.nsRead) as unknown as Readonly<Record<string, number>>;
-  const f = NOTESYS.find(n => nsRead[n.id] && nsRead[n.id] < 100) || NOTESYS[0];
+  const items = live
+    ? getLiveNotesSystem().map(item => ({
+        id: item.id,
+        subj: item.subject || 'General Studies',
+        t: item.title,
+        min: item.readTimeMinutes || 5,
+        pyq: 0,
+        c: resolveSubjHex(item.subject),
+        ic: 'notes',
+      }))
+    : NOTESYS;
+
+  if (live && items.length === 0) {
+    return (
+      <View style={styles.sec}>
+        <LxHead i={1} eb="Notes" title="Faculty compendiums" a="#6C5DD3" btn="All" onPress={() => act('push:notesys')} />
+        <Pressable style={styles.nlist} onPress={() => act('push:notesys')} testID="learn.notes.empty">
+          <View style={styles.nrow}>
+            <View style={[styles.ni, { backgroundColor: mix('#6C5DD3', 0.11, '#FFFFFF') }]}>
+              <Icon name="notes" size={18} color="#6C5DD3" />
+            </View>
+            <View style={styles.flex1}>
+              <Txt style={styles.nB}>No compendiums loaded yet</Txt>
+              <Txt style={styles.nS}>Tap All to browse or refresh faculty compendiums</Txt>
+            </View>
+            <Icon name="chev" size={16} color="#AEB7C3" />
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const f = items.find(n => nsRead[n.id] && nsRead[n.id] < 100) || items[0];
   const pc = nsRead[f.id] || 0;
   const nc = f.c;
   return (
@@ -107,7 +159,8 @@ export function NotesSection(): React.JSX.Element {
         </View>
       </Pressable>
       <View style={styles.nlist}>
-        {NOTESYS.filter(n => n !== f)
+        {items
+          .filter(n => n.id !== f.id)
           .slice(0, 3)
           .map((n, i) => (
             <Pressable key={n.id} style={[styles.nrow, i > 0 && styles.nrowLine]} onPress={() => act('push:note2:' + n.id)} testID={`learn.notes.${n.id}`}>
@@ -149,11 +202,11 @@ function Mark({ k }: { k: string }): React.JSX.Element {
 
 const easeIO = Easing.bezier(0.42, 0, 0.58, 1);
 
-/** .lx-beam: @keyframes lxBeam{0%{translateY(-30px)}60%{translateY(130px)}100%{translateY(130px);opacity:0}}, 3.2s ease-in-out infinite */
+/** .lx-beam: single sweep on mount (avoids infinite UI/GPU loop). */
 function Beam(): React.JSX.Element {
   const p = useSharedValue(0);
   useEffect(() => {
-    p.value = withRepeat(withSequence(withTiming(0, { duration: 0 }), withTiming(1, { duration: 1920, easing: easeIO }), withTiming(2, { duration: 1280, easing: easeIO })), -1);
+    p.value = withSequence(withTiming(0, { duration: 0 }), withTiming(1, { duration: 1400, easing: easeIO }), withTiming(2, { duration: 600, easing: easeIO }));
   }, [p]);
   const anim = useAnimatedStyle(() => ({
     opacity: p.value <= 1 ? 1 : 2 - p.value,
@@ -165,55 +218,68 @@ function Beam(): React.JSX.Element {
 export function XraySection(): React.JSX.Element {
   const xsc = useStore(s => s.XSC);
   const seen = useStore(s => s.x4.seen);
-  const sc = xsc[0];
-  const n = sc.ins.length;
+  const [quizBusy, setQuizBusy] = useState(() => isLiveAiQuizLoading());
+  useEffect(() => subscribeLiveAiQuizLoading(setQuizBusy), []);
+  const sc = xsc?.[0];
+  const ins = Array.isArray(sc?.ins) ? sc.ins : [];
+  const terms = sc?.terms && typeof sc.terms === 'object' ? sc.terms : {};
+  const n = ins.length;
+  const srcName = (sc?.src || 'Document').split(' · ')[0];
   return (
     <View style={styles.sec}>
       <LxHead i={2} eb="X-Ray Reading" title="See what the examiner sees" a="#1B8AD3" btn="Library" onPress={() => act('push:xrayhome')} />
-      <Pressable style={styles.xr} onPress={() => act('push:xray:' + sc.id)} testID="learn.xray.card">
-        <View style={styles.page}>
-          <Txt style={styles.pt}>p. 7.14</Txt>
-          {XR_LINES.map(([t, w], i) => (
-            <View key={i} style={[styles.line, t === 'p' ? styles.markP : t === 'k' ? styles.markK : t === 'h' ? styles.markH : null, t ? styles.lineTall : null, { width: `${w}%` }]} />
-          ))}
-          <Beam />
-        </View>
-        <View style={styles.xs}>
-          <Txt style={styles.xsSmall}>Last X-Ray · {subN(sc.s)}</Txt>
-          <Txt style={styles.xsB}>{sc.t}</Txt>
-          <Txt style={styles.xsSpan}>
-            {sc.src.split(' · ')[0]} · {sc.d}
-          </Txt>
-          <View style={styles.leg}>
-            <View style={styles.legRow}>
-              <Mark k="h" />
-              <Txt style={styles.legT}>{n} key insights</Txt>
+      {sc ? (
+        <Pressable style={styles.xr} onPress={() => act('push:xray:' + sc.id)} testID="learn.xray.card">
+          <View style={styles.page}>
+            <Txt style={styles.pt}>p. 7.14</Txt>
+            {XR_LINES.map(([t, w], i) => (
+              <View key={i} style={[styles.line, t === 'p' ? styles.markP : t === 'k' ? styles.markK : t === 'h' ? styles.markH : null, t ? styles.lineTall : null, { width: `${w}%` }]} />
+            ))}
+            <Beam />
+          </View>
+          <View style={styles.xs}>
+            <Txt style={styles.xsSmall}>Last X-Ray · {subN(sc.s || 'polity')}</Txt>
+            <Txt style={styles.xsB}>{sc.t || 'Untitled scan'}</Txt>
+            <Txt style={styles.xsSpan}>
+              {srcName} · {sc.d || ''}
+            </Txt>
+            <View style={styles.leg}>
+              <View style={styles.legRow}>
+                <Mark k="h" />
+                <Txt style={styles.legT}>{n} key insights</Txt>
+              </View>
+              <View style={styles.legRow}>
+                <Mark k="k" />
+                <Txt style={styles.legT}>{Object.keys(terms).length} statutory terms</Txt>
+              </View>
+              <View style={styles.legRow}>
+                <Mark k="p" />
+                <Txt style={styles.legT}>
+                  {seenN(sc, seen)} of {n} explored
+                </Txt>
+              </View>
             </View>
-            <View style={styles.legRow}>
-              <Mark k="k" />
-              <Txt style={styles.legT}>{Object.keys(sc.terms).length} statutory terms</Txt>
-            </View>
-            <View style={styles.legRow}>
-              <Mark k="p" />
-              <Txt style={styles.legT}>
-                {seenN(sc, seen)} of {n} explored
-              </Txt>
+            <View style={styles.xsEm}>
+              <Txt style={styles.xsEmT}>Continue reading</Txt>
+              <Icon name="arrow" size={14} color="#FFD27A" />
             </View>
           </View>
-          <View style={styles.xsEm}>
-            <Txt style={styles.xsEmT}>Continue reading</Txt>
-            <Icon name="arrow" size={14} color="#FFD27A" />
-          </View>
-        </View>
-      </Pressable>
+        </Pressable>
+      ) : null}
       <View style={styles.two}>
         <Pressable style={styles.twoBtn} onPress={() => act('push:xrayhome')} testID="learn.xray.new">
           <Icon name="xray" size={16} color="#1B8AD3" />
           <Txt style={styles.twoT}>X-Ray a new PDF</Txt>
         </Pressable>
-        <Pressable style={styles.twoBtn} onPress={() => act('lxPyq')} testID="learn.xray.pyq">
-          <Icon name="test" size={16} color="#1B8AD3" />
-          <Txt style={styles.twoT}>Practise 5 PYQs</Txt>
+        <Pressable style={styles.twoBtn} onPress={() => !quizBusy && act('lxPyq')} testID="learn.xray.pyq">
+          {quizBusy ? (
+            <View style={styles.spinBadge}>
+              <Spin />
+            </View>
+          ) : (
+            <Icon name="test" size={16} color="#1B8AD3" />
+          )}
+          <Txt style={styles.twoT}>{quizBusy ? 'Generating…' : 'Practise 5 PYQs'}</Txt>
         </Pressable>
       </View>
     </View>
@@ -250,8 +316,40 @@ function DropStripes(): React.JSX.Element {
 
 export function CloudSection(): React.JSX.Element {
   const t = useTheme();
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(x => x + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
   const docs = useStore(s => s.DOCS);
-  const mb = vaultMB(docs);
+  const me = useStore(s => s.me);
+  const mb = live ? liveVaultMB() : vaultMB(docs);
+
+  let limitPct = Math.min(100, (mb / 512) * 100);
+  let limitSuffix = 'of 512 MB · synced to web & app';
+  if (live) {
+    if (me.isUnlimitedStorage) {
+      limitPct = Math.min(100, (mb / 1024) * 100);
+      limitSuffix = 'of Unlimited · synced to web & app';
+    } else {
+      const limitBytes = calculateStorageLimit({
+        tier: me.rawTier || me.plan,
+        hasCloudNotes: me.vault,
+        storageLimitBytes: me.storageLimitBytes,
+      });
+      if (limitBytes > 0) {
+        const limitMb = limitBytes / (1024 * 1024);
+        limitPct = Math.min(100, (mb / limitMb) * 100);
+        const limitStr =
+          limitMb >= 1024
+            ? `${(limitMb / 1024).toFixed(limitMb % 1024 === 0 ? 0 : 1)} GB`
+            : `${Math.round(limitMb)} MB`;
+        limitSuffix = `of ${limitStr} · synced to web & app`;
+      } else {
+        limitPct = mb > 0 ? 100 : 0;
+        limitSuffix = 'used · Cloud Vault available on Pro';
+      }
+    }
+  }
+
   return (
     <View style={styles.sec}>
       <LxHead i={4} eb="Cloud Upload" title="Your library, everywhere" a="#E8890C" btn="Upload" onPress={() => act('push:upload')} />
@@ -282,10 +380,10 @@ export function CloudSection(): React.JSX.Element {
         </View>
         <View style={styles.store}>
           <View style={styles.storeTrack}>
-            <View style={[styles.storeFill, { width: `${Math.min(100, (mb / 512) * 100)}%` }]} />
+            <View style={[styles.storeFill, { width: `${limitPct}%` }]} />
           </View>
           <Txt style={styles.storeT}>
-            <Txt style={styles.storeB}>{mb.toFixed(1)} MB</Txt> of 512 MB · synced to web & app
+            <Txt style={styles.storeB}>{mb.toFixed(1)} MB</Txt> {limitSuffix}
           </Txt>
         </View>
       </View>
@@ -305,9 +403,9 @@ export function CloudSection(): React.JSX.Element {
                 </View>
               </View>
               <Txt style={styles.fileB} numberOfLines={2}>
-                {f.t.replace(/\.(pdf|jpg)$/i, '')}
+                {(f.t || 'Document').replace(/\.(pdf|jpg)$/i, '')}
               </Txt>
-              <Txt style={styles.fileS}>{f.m.split(' · ').slice(-1)[0]}</Txt>
+              <Txt style={styles.fileS}>{(f.m || '').split(' · ').slice(-1)[0]}</Txt>
             </Pressable>
           );
         })}
@@ -332,11 +430,60 @@ function LH({ title, btn, onPress, testID }: { title: string; btn: string; onPre
 }
 
 export function ShelfSection(): React.JSX.Element {
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydrationTick(x => x + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveCourses = live ? getLiveCourses() : [];
+  const progressMap = live ? getLiveCourseProgress() : {};
+
+  if (live && liveCourses.length === 0) {
+    return (
+      <View style={styles.sec}>
+        <LH title="On your shelf" btn="All courses" onPress={() => act('push:courses')} testID="learn.shelf.all" />
+        <Pressable style={styles.nlist} onPress={() => act('push:courses')} testID="learn.shelf.empty">
+          <View style={styles.nrow}>
+            <View style={[styles.ni, { backgroundColor: mix('#1B8AD3', 0.11, '#FFFFFF') }]}>
+              <Icon name="learn" size={18} color="#1B8AD3" />
+            </View>
+            <View style={styles.flex1}>
+              <Txt style={styles.nB}>No courses on your shelf yet</Txt>
+              <Txt style={styles.nS}>Open Courses & Lectures to browse modules</Txt>
+            </View>
+            <Icon name="chev" size={16} color="#AEB7C3" />
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const shelfItems = live
+    ? (liveCourses.length > 1 ? liveCourses.slice(1) : liveCourses).map(c => {
+        const sk = ((c.subject || 'polity').toLowerCase() in SUBJ
+          ? (c.subject || 'polity').toLowerCase()
+          : 'polity') as keyof typeof SUBJ;
+        const rec = progressMap[c.id];
+        const pct = rec
+          ? rec.completedLectures.length > 0
+            ? Math.min(100, Math.round((rec.completedLectures.length / 8) * 100))
+            : rec.durationSec > 0 && rec.positionSec > 0
+              ? Math.min(100, Math.round((rec.positionSec / rec.durationSec) * 100))
+              : (c.progress ?? 0)
+          : (c.progress ?? 0);
+        return {
+          id: c.id,
+          s: sk,
+          t: c.title,
+          p: pct,
+          last: rec ? `Lecture ${rec.currentLecture}` : (c.subtitle || 'Ready to start'),
+        };
+      })
+    : COURSES.slice(1);
+
   return (
     <View style={styles.sec}>
       <LH title="On your shelf" btn="All courses" onPress={() => act('push:courses')} testID="learn.shelf.all" />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.shelfScroll} contentContainerStyle={styles.shelf}>
-        {COURSES.slice(1).map(c => {
+        {shelfItems.map(c => {
           const hex = SUBJ[c.s].hex;
           return (
             <Pressable key={c.id} style={styles.bk2} onPress={() => act('push:course:' + c.id)} testID={`learn.shelf.${c.id}`}>
@@ -491,6 +638,7 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   twoT: { ...font('sans', 600), fontSize: 14.5, lineHeight: 21.025, color: INK },
+  spinBadge: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#1B8AD3', alignItems: 'center', justifyContent: 'center' },
   // 04
   drop: { padding: 12, marginBottom: 14, borderRadius: 18, backgroundColor: '#fff', boxShadow: '0px 0px 0px 1.5px #F5D59A', overflow: 'hidden' },
   dz: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 16, backgroundColor: '#FFFBF3', borderWidth: 1, borderStyle: 'dashed', borderColor: '#F0C77A' },

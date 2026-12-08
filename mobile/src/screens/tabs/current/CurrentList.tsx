@@ -28,7 +28,7 @@
 //   .cx-end    column centred gap 8, padding 22 0 6, EB Garamond italic 15.5 #7A8494; span 34 circle #E6F4EA check 20 #2F8A4A
 //   .cx-empty  column centred, padding 30 20, #fff radius 18 ring #E6EBF1; svg 130 x 104; b EB Garamond 500 20/29 margin-top 10;
 //              p 13.5/19.575 --muted max-width 250 margin-top 6; button 38 high padding 0 16 radius 12 #14161C Inter 600 13.5 #fff margin-top 14
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { interpolateColor, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Path, Rect, SvgXml } from 'react-native-svg';
@@ -39,6 +39,7 @@ import type { ArticlesItem } from '../../../data';
 import { easeCss, easeVar, useTransition } from '../../../shell/anim';
 import { useStore } from '../../../store';
 import { font, palettes, Txt, useTheme } from '../../../theme';
+import { BySpin } from '../../practice/parts/Proc';
 import { aTags, articleArt, fmtShort, gsColor, gsRoman, tint } from './currentLogic';
 
 const INK = '#14161C';
@@ -49,20 +50,30 @@ const SEG: readonly (readonly [string, string])[] = [
   ['PIB', 'PIB'],
 ];
 
-/** A pressed scale with the rule's transition (`transition: transform .2s`, ease). */
+/** A pressed scale with the rule's transition (`transition: transform .2s`, ease) on the UI thread. */
 function usePress(to: number): { style: object; onPressIn: () => void; onPressOut: () => void } {
-  const [p, setP] = useState(false);
-  const v = useTransition(p ? to : 1, 200, easeCss);
+  const v = useSharedValue(1);
   const style = useAnimatedStyle(() => ({ transform: [{ scale: v.value }] }));
-  return { style, onPressIn: () => setP(true), onPressOut: () => setP(false) };
+  return {
+    style,
+    onPressIn: () => {
+      v.value = withTiming(to, { duration: 120, easing: easeCss });
+    },
+    onPressOut: () => {
+      v.value = withTiming(1, { duration: 140, easing: easeCss });
+    },
+  };
 }
 
 function SegBtn({ on, label, count, onPress, testID }: { on: boolean; label: string; count: number; onPress: () => void; testID: string }): React.JSX.Element {
   const v = useTransition(on ? 1 : 0, 200, easeCss);
-  const box = useAnimatedStyle(() => ({
-    backgroundColor: interpolateColor(v.value, [0, 1], ['rgba(255,255,255,0)', '#FFFFFF']),
-    boxShadow: `0px 2px 8px -3px rgba(20, 30, 50, ${0.25 * v.value})`,
-  }));
+  const box = useAnimatedStyle(() => {
+    const a = Math.max(0, Math.min(1, 0.25 * v.value)).toFixed(4);
+    return {
+      backgroundColor: interpolateColor(v.value, [0, 1], ['rgba(255,255,255,0)', '#FFFFFF']),
+      boxShadow: `0px 2px 8px -3px rgba(20, 30, 50, ${a})`,
+    };
+  });
   const txt = useAnimatedStyle(() => ({ color: interpolateColor(v.value, [0, 1], ['#5B6472', INK]) }));
   const sup = useAnimatedStyle(() => ({ color: interpolateColor(v.value, [0, 1], ['#9AA3AF', '#1B8AD3']) }));
   return (
@@ -173,13 +184,13 @@ function Body({ a, lead, read }: { a: ArticlesItem; lead: boolean; read: boolean
         </Txt>
       </View>
       <View style={styles.tags}>
-        {aTags(a).map(t =>
+        {aTags(a).map((t, ti) =>
           /^gs\d$/.test(t) ? (
-            <View key={t} style={[styles.tg, { backgroundColor: tint(gsColor(t), 0.12) }]}>
+            <View key={`${t}-${ti}`} style={[styles.tg, { backgroundColor: tint(gsColor(t), 0.12) }]}>
               <Txt style={[styles.tgT, styles.tgGs, { color: gsColor(t) }]}>#{t}</Txt>
             </View>
           ) : (
-            <View key={t} style={styles.tg}>
+            <View key={`${t}-${ti}`} style={styles.tg}>
               <Txt style={styles.tgT}>#{t}</Txt>
             </View>
           ),
@@ -265,7 +276,7 @@ export function Card({ a }: { a: ArticlesItem }): React.JSX.Element {
 /** .cx-quiz (renderCaList, after the second card that follows the lead) */
 export function QuizCta({ n }: { n: number }): React.JSX.Element {
   return (
-    <Pressable style={styles.quiz} onPress={() => act('quiz')} testID="current.quiz">
+    <Pressable style={styles.quiz} onPress={() => act('quiz:ca')} testID="current.quiz">
       <View style={styles.qi}>
         <Icon name="bolt" size={20} color="#FFD27A" />
       </View>
@@ -290,8 +301,34 @@ export function End({ sel }: { sel: Date }): React.JSX.Element {
   );
 }
 
+/** Inline Spin loading card when fetching live Current Affairs dispatches */
+export function LoadingCard({ browseAll }: { browseAll?: boolean }): React.JSX.Element {
+  return (
+    <View style={styles.empty} testID="current.loading">
+      <BySpin />
+      <Txt style={styles.emptyB}>{browseAll ? 'Loading latest dispatches…' : 'Fetching today’s edition…'}</Txt>
+      <Txt style={styles.emptyP}>Syncing UPSC editorial summaries and GS tags from the newsroom.</Txt>
+    </View>
+  );
+}
+
 /** .cx-empty (renderCaList, no story left) */
-export function Empty({ src, gs, sel }: { src: string; gs: string; sel: Date }): React.JSX.Element {
+export function Empty({
+  src,
+  gs,
+  sel,
+  totalCount,
+  browseAll,
+  onBrowseAll,
+}: {
+  src: string;
+  gs: string;
+  sel: Date;
+  totalCount?: number;
+  browseAll?: boolean;
+  onBrowseAll?: () => void;
+}): React.JSX.Element {
+  const noPool = totalCount === 0;
   return (
     <View style={styles.empty}>
       <Svg width={130} height={104} viewBox="0 0 120 96">
@@ -301,13 +338,23 @@ export function Empty({ src, gs, sel }: { src: string; gs: string; sel: Date }):
         <Circle cx={84} cy={64} r={15} fill="#EAF4FC" stroke="#1B8AD3" strokeWidth={3} />
         <Path d="m95 75 9 9" stroke="#1B8AD3" strokeWidth={4} strokeLinecap="round" />
       </Svg>
-      <Txt style={styles.emptyB}>Nothing in this edition</Txt>
+      <Txt style={styles.emptyB}>{noPool ? 'No stories on this date' : 'Nothing in this edition'}</Txt>
       <Txt style={styles.emptyP}>
-        No {src === 'All' ? '' : src + ' '}stories match {gs === 'All' ? 'this filter' : 'GS ' + gsRoman(gs)} on {fmtShort(sel)}.
+        {noPool
+          ? browseAll
+            ? 'No current affairs dispatches synced yet. Check back shortly.'
+            : `No dispatches published for ${fmtShort(sel)}. Select another date or browse all editions.`
+          : `No ${src === 'All' ? '' : src + ' '}stories match ${gs === 'All' ? 'this filter' : 'GS ' + gsRoman(gs)} on ${fmtShort(sel)}.`}
       </Txt>
-      <Pressable style={styles.emptyBtn} onPress={() => act('caReset')} testID="current.reset">
-        <Txt style={styles.emptyBtnT}>Show all stories</Txt>
-      </Pressable>
+      {noPool && onBrowseAll && !browseAll ? (
+        <Pressable style={styles.emptyBtn} onPress={onBrowseAll} testID="current.empty.browseAll">
+          <Txt style={styles.emptyBtnT}>Browse All</Txt>
+        </Pressable>
+      ) : !noPool ? (
+        <Pressable style={styles.emptyBtn} onPress={() => act('caReset')} testID="current.reset">
+          <Txt style={styles.emptyBtnT}>Show all stories</Txt>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -391,7 +438,7 @@ const styles = StyleSheet.create({
   ctxL: { ...font('sans', 800), fontSize: 10.5, lineHeight: 15.75, letterSpacing: 1.47, textTransform: 'uppercase', marginBottom: 3 },
   ctxT: { fontSize: 13.5, lineHeight: 20.25, color: '#4A505B' },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 11 },
-  tg: { height: 22, paddingHorizontal: 8, borderRadius: 6, backgroundColor: '#F1F5FA', justifyContent: 'center' },
+  tg: { minHeight: 22, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: '#F1F5FA', justifyContent: 'center' },
   tgT: { ...font('sans', 600), fontSize: 11.5, lineHeight: 16.675, color: '#5B6472' },
   tgGs: { ...font('sans', 800), textTransform: 'uppercase', letterSpacing: 0.46 },
   cf: {

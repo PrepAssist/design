@@ -22,15 +22,21 @@ import type { SheetProps } from '../../navigation/routes';
 import { mix } from '../../screens/library/mix';
 import { bodyStyles } from '../../screens/library/NtNoteScreen';
 import { foldKey, noteBy } from '../../screens/library/tracker/nt';
-import type { NtEl } from '../../screens/library/tracker/ntActions';
+import { mergeSingleUpdate, type NtEl } from '../../screens/library/tracker/ntActions';
 import { useStore } from '../../store';
-import { EASE, font, useInsets, Txt } from '../../theme';
+import { cssColor, EASE, font, useInsets, Txt, useTheme } from '../../theme';
+
+const esc = (v: string): string =>
+  v.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] || c);
 
 const easeVar = Easing.bezier(EASE[0], EASE[1], EASE[2], EASE[3]);
 
 function UpCard({ id, u, k }: { id: string; u: NtValueItemUpsItem; k: number }): React.JSX.Element {
+  const t = useTheme();
   const [open, setOpen] = useState(false);
-  const uc = u.src.c;
+  const src = u?.src ?? { s: 'Current Affairs', f: 'Update', tag: 'Update', ic: 'globe', c: '#1B8AD3' };
+  const resolved = cssColor(src.c || '#1B8AD3', t);
+  const uc = resolved.startsWith('var(') ? '#1B8AD3' : resolved;
   const el: NtEl = { toggle: () => setOpen(o => !o) };
   return (
     // the first card's margin-top 10 collapses into the paragraph's margin-bottom 12
@@ -38,15 +44,15 @@ function UpCard({ id, u, k }: { id: string; u: NtValueItemUpsItem; k: number }):
       <View style={s.uh}>
         <View style={s.uhI} />
         <View style={s.uhD}>
-          <Txt style={s.uhB}>{u.src.s}</Txt>
-          <Txt style={s.uhP}>{u.src.f}</Txt>
+          <Txt style={s.uhB}>{src.s}</Txt>
+          <Txt style={s.uhP}>{src.f}</Txt>
         </View>
-        <Txt style={s.uhSmall}>{u.d}</Txt>
+        <Txt style={s.uhSmall}>{u.d || ''}</Txt>
       </View>
       <View style={s.utRow}>
         <View style={[s.ut, { backgroundColor: mix(uc, 10, '#FFFFFF') }]}>
-          <Icon name={u.src.ic as IconName} size={13} color={uc} />
-          <Txt style={[s.utTx, { color: uc }]}>{u.src.tag}</Txt>
+          <Icon name={(src.ic || 'globe') as IconName} size={13} color={uc} />
+          <Txt style={[s.utTx, { color: uc }]}>{src.tag || 'Update'}</Txt>
         </View>
       </View>
       <View style={[s.ub, !open && s.ubClosed]}>
@@ -56,6 +62,9 @@ function UpCard({ id, u, k }: { id: string; u: NtValueItemUpsItem; k: number }):
       <View style={s.uf}>
         <Pressable style={s.ufB} onPress={() => act('ntMore', undefined, el)} testID={`noteUpdates.more.${k}`}>
           <Txt style={[s.ufTx, s.ufMore]}>{open ? 'Show less' : 'Show more'}</Txt>
+        </Pressable>
+        <Pressable style={s.ufB} onPress={() => mergeSingleUpdate(id, k)} testID={`noteUpdates.mergeOne.${k}`}>
+          <Txt style={[s.ufTx, s.ufMore]}>Merge</Txt>
         </Pressable>
         <Pressable style={s.ufB} onPress={() => act('ntIgn', `${id}:${k}`)} testID={`noteUpdates.ignore.${k}`}>
           <Txt style={[s.ufTx, s.ufIgn]}>Ignore</Txt>
@@ -97,12 +106,13 @@ function NoteUpdatesSheet({ arg }: SheetProps): React.JSX.Element | null {
   const NT = useStore(st => st.NT);
   const FOLDERS = useStore(st => st.FOLDERS);
   const merge = useStore(st => st.ntMerge);
-  const gen = useStore(st => st.ntUpsGen);
+  useStore(st => st.ntUpsGen);
   const id = arg ?? '';
   const n = noteBy(id, { NT });
   if (!n) return null;
   const F = foldKey(n.s, { FOLDERS });
-  const u = n.ups.length;
+  const ups = Array.isArray(n.ups) ? n.ups : [];
+  const u = ups.length;
   const m = merge && merge.id === id ? merge : null;
   return (
     <>
@@ -119,7 +129,22 @@ function NoteUpdatesSheet({ arg }: SheetProps): React.JSX.Element | null {
           {m && m.phase === 'proc' ? (
             <View style={s.proc}>
               <Spinner />
-              <Txt style={s.procB}>Merging updates…</Txt>
+              <Txt style={s.procB}>{m.c === 1 ? 'Merging 1 update…' : 'Merging updates…'}</Txt>
+              {m.targets && m.targets.length > 0 ? (
+                <View style={s.procTargets}>
+                  {m.targets.slice(0, 3).map((tgt, idx) => (
+                    <View key={idx} style={s.procTargetPill}>
+                      <View style={s.procTargetDot} />
+                      <Txt style={s.procTargetTx} numberOfLines={1}>
+                        {tgt.source ? `${tgt.source} · ${tgt.title}` : tgt.title}
+                      </Txt>
+                    </View>
+                  ))}
+                  {m.targets.length > 3 ? (
+                    <Txt style={s.procTargetMore}>{`+${m.targets.length - 3} more update${m.targets.length - 3 === 1 ? '' : 's'}`}</Txt>
+                  ) : null}
+                </View>
+              ) : null}
               <View style={s.procL}>
                 {m.steps.map((st, i) => (
                   <ProcRow key={i} i={i} text={st} />
@@ -132,16 +157,16 @@ function NoteUpdatesSheet({ arg }: SheetProps): React.JSX.Element | null {
                 <Icon name="check" size={24} color="#1FA463" />
               </View>
               <Txt style={s.doneB}>Merged into your note</Txt>
-              <Txt style={s.doneP}>{`${m.c} update${m.c === 1 ? '' : 's'} summarised into ${m.pts.length} new point${m.pts.length === 1 ? '' : 's'}. Duplicates were skipped.`}</Txt>
+              <Txt style={s.doneP}>{`${m.c} update${m.c === 1 ? '' : 's'} summarised into ${(m.pts || []).length} new point${(m.pts || []).length === 1 ? '' : 's'}. Duplicates were skipped.`}</Txt>
               <RichText
-                html={`<ul>${m.pts.map(p => `<li>${p}</li>`).join('')}</ul>`}
+                html={`<ul>${(m.pts || []).map(p => `<li>${esc(p)}</li>`).join('')}</ul>`}
                 styles={{ ...bodyStyles, ul: { marginTop: 14, paddingTop: 12, paddingRight: 14, paddingBottom: 12, paddingLeft: 30, borderRadius: 14, backgroundColor: '#F6F8FB' } }}
               />
             </View>
           ) : (
-            <View key={gen}>
+            <View>
               <Txt style={s.shp}>{`${u} update${u === 1 ? '' : 's'} matched to this note. Ignore what you don’t need — the rest can be summarised and merged in one tap.`}</Txt>
-              {n.ups.map((x, k) => (
+              {ups.map((x, k) => (
                 <UpCard key={k} id={n.id} u={x} k={k} />
               ))}
             </View>
@@ -212,6 +237,11 @@ export const s = StyleSheet.create({
   b2Tx: { ...font('sans', 700), fontSize: 14, lineHeight: 20.3, textAlign: 'center' },
   proc: { alignItems: 'center', paddingVertical: 36, paddingHorizontal: 10 },
   procB: { ...font('sans', 700), fontSize: 17, lineHeight: 24.65, color: '#14161C', marginTop: 12, textAlign: 'center' },
+  procTargets: { marginTop: 10, gap: 6, width: '100%', maxWidth: 320, alignItems: 'center' },
+  procTargetPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#F3F7F5', maxWidth: '100%' },
+  procTargetDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#1FA463', flexShrink: 0 },
+  procTargetTx: { ...font('sans', 500), fontSize: 12, lineHeight: 17, color: '#334155', flexShrink: 1 },
+  procTargetMore: { fontSize: 11.5, lineHeight: 16, color: '#64748B' },
   procL: { marginTop: 16, gap: 10 },
   procP: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   procTx: { fontSize: 13.5, lineHeight: 19.575, color: '#5B6472' },

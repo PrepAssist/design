@@ -42,9 +42,9 @@ export function DlIn(props: TextInputProps): React.JSX.Element {
   );
 }
 
-export function ByPay({ label, icon, onPress, testID }: { label: string; icon: IconName; onPress: () => void; testID?: string }): React.JSX.Element {
+export function ByPay({ label, icon, onPress, disabled, testID }: { label: string; icon: IconName; onPress: () => void; disabled?: boolean; testID?: string }): React.JSX.Element {
   return (
-    <Pressable style={p.byPay} onPress={onPress} testID={testID}>
+    <Pressable style={[p.byPay, disabled && p.byPayOff]} disabled={disabled} onPress={onPress} testID={testID}>
       <Icon name={icon} size={16} color="#FFFFFF" />
       <Txt style={p.byPayTx}>{label}</Txt>
     </Pressable>
@@ -108,6 +108,7 @@ export const p = StyleSheet.create({
     backgroundImage: 'linear-gradient(90deg, #1B8AD3, #3B5BCC)',
     boxShadow: '0px 14px 24px -14px rgba(27, 138, 211, 0.9)',
   },
+  byPayOff: { opacity: 0.6 },
   byPayTx: { ...font('sans', 700), fontSize: 15.5, lineHeight: 22.475, color: '#FFFFFF', textAlign: 'center' },
   n2Lab: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginTop: 20, marginBottom: 8 },
   n2LabTx: { ...font('sans', 800), fontSize: 11, lineHeight: 15.95, letterSpacing: 1.32, textTransform: 'uppercase', color: '#8A93A0' },

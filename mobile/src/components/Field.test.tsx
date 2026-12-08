@@ -20,9 +20,7 @@ const eyes = (r: ReactTestRenderer.ReactTestRenderer): ReactTestRenderer.ReactTe
 const icons = (r: ReactTestRenderer.ReactTestRenderer): string[] => r.root.findAllByType(Icon).map(i => i.props.name);
 const texts = (r: ReactTestRenderer.ReactTestRenderer): unknown[] => r.root.findAllByType(Txt).map(t => t.props.children);
 
-// A.eye (L6986) writes the icon into the label <span>; the button keeps `eye`
-// (reference: stage-auth-signin-password-shown, stage-auth-signin-empty-error).
-test('the eye button unmasks the password and replaces the label with the icon', () => {
+test('the eye button toggles password visibility and keeps the Password label intact', () => {
   const r = mount(<Field label="Password" value="prelims2027" onChangeText={() => {}} secureTextEntry testID="f" />);
   const input = (): ReactTestRenderer.ReactTestInstance => r.root.findByType(TextInput);
   const eye = eyes(r)[0];
@@ -33,12 +31,13 @@ test('the eye button unmasks the password and replaces the label with the icon',
 
   act(() => eye.props.onPress());
   expect(input().props.secureTextEntry).toBe(false);
-  expect(texts(r)).toEqual([]);
-  expect(icons(r)).toEqual(['eyeoff', 'eyeoff', 'eye']); // label icon (two colour layers), then the button
+  expect(texts(r)).toEqual(['Password']);
+  expect(icons(r)).toEqual(['eyeoff']);
 
   act(() => eye.props.onPress());
   expect(input().props.secureTextEntry).toBe(true);
-  expect(icons(r)).toEqual(['eye', 'eye', 'eye']);
+  expect(texts(r)).toEqual(['Password']);
+  expect(icons(r)).toEqual(['eye']);
 });
 
 test('a plain field has no eye button and passes focus, blur and text through', () => {

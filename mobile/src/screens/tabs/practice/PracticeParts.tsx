@@ -32,14 +32,35 @@
 //              em 11.5 #7A8494; b EB Garamond 500 16.5/22.275 margin-top 10, 3 lines; small margin-top auto padding-top 10
 //              12.5 600 --c with doc 13
 //   .p-rw      48 x 48 ring (r 19, stroke 5, #EEF2F6 track) with b 13.5 800 centred; chev 16 #AEB7C3
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { act } from '../../../actions';
+import { drillWeakTopic } from '../../../actions/practice';
 import { ChipGroup, Chip, Icon, PenCTA } from '../../../components';
 import { ANSWERBANK, PASTEVALS, QB, SUBJ, TESTS } from '../../../data';
+import {
+  getLiveEvaluations,
+  getLiveMainsQuestions,
+  getLiveQuizzesList,
+  getLiveTestSeriesList,
+  subscribeLiveHydration,
+} from '../../../services/bootstrap';
+import {
+  computeWeakAreas,
+  getActivePqbBank,
+  getLivePqbProgress,
+  getLivePqbTotalCount,
+  getLivePracticeProgress,
+  getRecentLiveQuizzes,
+  matchesQbSubject,
+  setEngineConfig,
+} from '../../../services/quizHelpers';
+import { formatDateShort, isDemoHarnessMode, isLiveSession } from '../../../services/session';
 import { useAppSize } from '../../../shell/AppSize';
+import { useStore } from '../../../store';
 import { font, Txt } from '../../../theme';
+import { enIN } from '../../practice/logic/pqb';
 import { mix } from '../homeLogic';
 
 const INK = '#14161C';
@@ -66,24 +87,61 @@ function PHLink({ label, act: a, testID }: { label: string; act: string; testID:
 // ---------------------------------------------------------------- Prelims: today's set
 
 export function TodayPre(): React.JSX.Element {
+  const [hydr, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
+  const sel = useStore(s => s.quiz?.sel) ?? {};
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const weakest = useMemo(() => {
+    if (!live || hydr < 0) return undefined;
+    const seen = new Set<string>();
+    const mergedQuizzes = [...getRecentLiveQuizzes(), ...getLiveQuizzesList()].filter(q => {
+      if (seen.has(q.id)) return false;
+      seen.add(q.id);
+      return true;
+    });
+    const weakAreas = computeWeakAreas(mergedQuizzes, getLivePqbProgress());
+    return weakAreas.find(w => w.tier === 'weak') || weakAreas[0];
+  }, [live, hydr]);
+
+  const title = !live
+    ? '10 questions on Writs & Art. 32'
+    : weakest
+      ? `10 questions on ${weakest.label}`
+      : '10-question Prelims practice set';
+  const sub = !live
+    ? 'From your weakest Polity topics and recent PYQ patterns · ~12 min'
+    : weakest
+      ? `${weakest.accuracy}% accuracy (${weakest.correct}/${weakest.total}) · targeted weak-area drill · ~12 min`
+      : 'Build a custom AI test or solve PYQs from the Question Bank · ~12 min';
+
   return (
     <View style={styles.today}>
       <View style={styles.omr}>
-        {Array.from({ length: 10 }, (_, i) => (
-          <View key={i} style={styles.omrCol}>
-            <Txt style={styles.omrN}>{i + 1}</Txt>
-            <View style={styles.omrI} />
-            <View style={styles.omrI} />
-            <View style={styles.omrI} />
-            <View style={styles.omrI} />
-          </View>
-        ))}
+        {Array.from({ length: 10 }, (_, i) => {
+          const picked = sel[i];
+          return (
+            <View key={i} style={styles.omrCol}>
+              <Txt style={styles.omrN}>{i + 1}</Txt>
+              {[0, 1, 2, 3].map(opt => (
+                <View key={opt} style={[styles.omrI, picked === opt && { backgroundColor: '#6C5DD3', borderColor: '#6C5DD3' }]} />
+              ))}
+            </View>
+          );
+        })}
       </View>
       <Txt style={styles.tk}>Today’s set · picked for you</Txt>
-      <Txt style={styles.todayH3}>10 questions on Writs &amp; Art. 32</Txt>
-      <Txt style={styles.todayP}>From your weakest Polity topics and recent PYQ patterns · ~12 min</Txt>
+      <Txt style={styles.todayH3}>{title}</Txt>
+      <Txt style={styles.todayP}>{sub}</Txt>
       <View style={styles.pen}>
-        <PenCTA label="Start practice" onPress={() => act('quiz')} testID="practice.start" />
+        <PenCTA
+          label={live && weakest ? 'Drill weak area' : 'Start practice'}
+          onPress={() => {
+            if (!live) act('quiz');
+            else if (weakest) drillWeakTopic(weakest.label).catch(() => {});
+            else act('push:engine');
+          }}
+          testID="practice.start"
+        />
       </View>
     </View>
   );
@@ -147,14 +205,82 @@ export function TodayMains(): React.JSX.Element {
 const QB_DONE = [42, 28, 35, 22, 18, 12, 30, 15];
 
 export function QuestionBank(): React.JSX.Element {
+  const [, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
   const { w } = useAppSize();
   const colW = (w - 40 - 10) / 2;
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveTotal = live ? getLivePqbTotalCount() : null;
+  const pqbProg = live ? getLivePqbProgress() : null;
+  const practiceProg = live ? getLivePracticeProgress() : null;
+  const savedAttemptIds = new Set(Object.keys(practiceProg?.quizAttempts || {}));
+  const solvedEntries = pqbProg ? Object.entries(pqbProg.solvedByQuestionId || {}) : [];
+  const pqbById = new Map(getActivePqbBank().map(item => [item.id, item] as const));
+  const mergedQuizzesMap = new Map<string, ReturnType<typeof getLiveQuizzesList>[number]>();
+  if (live) {
+    for (const qz of [...getRecentLiveQuizzes(), ...getLiveQuizzesList()]) {
+      if (qz?.id && !mergedQuizzesMap.has(qz.id)) mergedQuizzesMap.set(qz.id, qz);
+    }
+  }
+  const liveQuizzes = Array.from(mergedQuizzesMap.values());
+
+  const rightLabel = !live
+    ? '21,550 questions'
+    : liveTotal !== null && liveTotal > 0
+      ? `${enIN(liveTotal)} questions`
+      : `${solvedEntries.length} solved`;
+
   return (
     <View style={styles.sec}>
-      <PH title="Question bank" right={<Txt style={styles.phSpan}>21,550 questions</Txt>} />
+      <PH title="Question bank" right={<Txt style={styles.phSpan}>{rightLabel}</Txt>} />
       <View style={styles.qb}>
         {QB.map((q, i) => {
           const hx = SUBJ[q.s].hex;
+          let countText = `${q.c} Qs`;
+          let fillPct = QB_DONE[i];
+          if (live) {
+            const savedBucket = practiceProg?.subjects?.[q.s];
+            const hasSavedPqbSubj = Boolean(practiceProg?.pqbSubjects?.[q.s]);
+            const matchingPqb = hasSavedPqbSubj
+              ? []
+              : solvedEntries.filter(([qid, r]) => {
+                  const bankItem = pqbById.get(qid) as { subj?: string; topic?: string } | undefined;
+                  const subjStr = r.subject || bankItem?.subj || '';
+                  const topicStr = r.topic || bankItem?.topic || '';
+                  return matchesQbSubject(subjStr, q.s, q.n) || matchesQbSubject(topicStr, q.s, q.n);
+                });
+            let quizAttempted = 0;
+            let quizCorrect = 0;
+            for (const qz of liveQuizzes) {
+              if (savedAttemptIds.has(qz.id)) continue;
+              if (matchesQbSubject(qz.topic, q.s, q.n)) {
+                const answeredLen = Array.isArray(qz.answers)
+                  ? qz.answers.filter(a => a !== null && a !== undefined).length
+                  : Object.keys(qz.answers || {}).length;
+                quizAttempted +=
+                  qz.completed === false
+                    ? Math.max(answeredLen, qz.totalQuestions || 0)
+                    : Math.max(qz.questions.length, qz.totalQuestions || 0);
+                quizCorrect += Number(qz.score || 0);
+              } else if (Array.isArray(qz.questions)) {
+                qz.questions.forEach((item, qi) => {
+                  const itemText = `${item.topic || ''} ${(item.path || []).join(' ')}`;
+                  if (matchesQbSubject(itemText, q.s, q.n)) {
+                    const ans = qz.answers?.[qi];
+                    if (ans !== undefined && ans !== null) {
+                      quizAttempted += 1;
+                      if (Number(ans) === Number(item.a)) quizCorrect += 1;
+                    }
+                  }
+                });
+              }
+            }
+            const attempted = (savedBucket?.attempted || 0) + matchingPqb.length + quizAttempted;
+            const correct =
+              (savedBucket?.correct || 0) + matchingPqb.filter(([, r]) => r.correct).length + quizCorrect;
+            countText = attempted > 0 ? `${attempted} attempted` : '0 attempted';
+            fillPct = attempted > 0 ? Math.min(100, Math.round((correct / attempted) * 100)) : 0;
+          }
           return (
             <Pressable
               key={q.s}
@@ -164,9 +290,9 @@ export function QuestionBank(): React.JSX.Element {
             >
               <Txt style={[styles.qi, { color: hx }]}>{q.n.slice(0, 2)}</Txt>
               <Txt style={styles.qbT}>{q.n}</Txt>
-              <Txt style={[styles.qbS, { color: mix(hx, 0.7, '#333333') }]}>{q.c} Qs</Txt>
+              <Txt style={[styles.qbS, { color: mix(hx, 0.7, '#333333') }]}>{countText}</Txt>
               <View style={[styles.qbBar, { backgroundColor: mix(hx, 0.15, '#FFFFFF') }]}>
-                <View style={[styles.qbFill, { width: `${QB_DONE[i]}%`, backgroundColor: hx }]} />
+                <View style={[styles.qbFill, { width: `${fillPct}%`, backgroundColor: hx }]} />
               </View>
             </Pressable>
           );
@@ -178,11 +304,16 @@ export function QuestionBank(): React.JSX.Element {
 
 // ---------------------------------------------------------------- AI Prelims Engine
 
-const ENG_N = ['10', '25', '50', '100'];
+const ENG_SUBJS = ['Polity', 'Economy', 'Environment', 'History', 'Geography'];
+const ENG_N_DEMO = ['10', '25', '50', '100'];
+const ENG_N_LIVE = ['5', '10', '15', '20'];
 
 export function Engine(): React.JSX.Element {
-  // engN: (x, el) => the clicked chip becomes the only .on chip of its row (element-local, initially "25")
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const ENG_N = live ? ENG_N_LIVE : ENG_N_DEMO;
+  // engN: (x, el) => the clicked chip becomes the only .on chip of its row (element-local, initially "25" in demo / "10" in live)
   const [n, setN] = useState(1);
+  const [subjIdx, setSubjIdx] = useState<readonly number[]>([0, 1]);
   return (
     <View style={styles.sec}>
       <View style={styles.eng}>
@@ -199,9 +330,13 @@ export function Engine(): React.JSX.Element {
           <Txt style={styles.engSmall}>Subjects</Txt>
           <View style={styles.chips}>
             <ChipGroup
-              items={['Polity', 'Economy', 'Environment', 'History', 'Geography']}
+              items={ENG_SUBJS}
               mode="toggle"
               initial={[0, 1]}
+              onChange={(_i, on) => {
+                setSubjIdx(on);
+                setEngineConfig({ subjects: on.map(idx => ENG_SUBJS[idx]).filter(Boolean) });
+              }}
               chipStyle={styles.chip}
               chipOnStyle={styles.chipOn}
               chipTextStyle={styles.chipT}
@@ -218,7 +353,14 @@ export function Engine(): React.JSX.Element {
                 key={label}
                 label={label}
                 on={n === i}
-                onPress={() => act('engN', undefined, { select: () => setN(i) })}
+                onPress={() =>
+                  act('engN', undefined, {
+                    select: () => {
+                      setN(i);
+                      setEngineConfig({ numQuestions: Number(ENG_N[i]) || 10 });
+                    },
+                  })
+                }
                 style={styles.chip}
                 onStyle={styles.chipOn}
                 textStyle={styles.chipT}
@@ -228,7 +370,17 @@ export function Engine(): React.JSX.Element {
             ))}
           </View>
         </View>
-        <Pressable style={styles.gen} onPress={() => act('push:engine')} testID="practice.generate">
+        <Pressable
+          style={styles.gen}
+          onPress={() => {
+            setEngineConfig({
+              subjects: subjIdx.map(idx => ENG_SUBJS[idx]).filter(Boolean),
+              numQuestions: Number(ENG_N[n]) || 10,
+            });
+            act('push:engine');
+          }}
+          testID="practice.generate"
+        >
           <Icon name="spark" size={16} color="#fff" />
           <Txt style={styles.genT}>Generate my test</Txt>
         </Pressable>
@@ -242,30 +394,66 @@ export function Engine(): React.JSX.Element {
 const TEST_C = ['#E5484D', '#1B8AD3', '#6C5DD3'];
 
 export function TestSeries(): React.JSX.Element {
+  const [, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveTests = live ? getLiveTestSeriesList() : [];
+  const rows = live
+    ? liveTests.slice(0, 3).map(s => ({
+        id: s.id,
+        d: String(s.totalQuestions || s.questions?.length || 100),
+        m: 'Qs',
+        t: s.title || 'Test Series',
+        s: `${s.language || 'English'} · ${s.attemptsCount || 0} attempts`,
+        st: (s.attemptsCount || 0) > 0 ? `${Math.round(s.bestScore || 0)}%` : 'Ready',
+      }))
+    : TESTS.map(x => ({ ...x, id: undefined as string | undefined }));
   return (
     <View style={styles.sec}>
       <PH title="Test series" right={<PHLink label="All tests" act="push:tests" testID="practice.tests.all" />} />
       <View style={styles.list}>
-        {TESTS.map((x, i) => {
-          const c = TEST_C[i];
-          return (
-            <Pressable key={x.t} style={[styles.row, i > 0 && styles.rowLine]} onPress={() => act('testStart')} testID={`practice.test.${i}`}>
-              <View style={[styles.td, { backgroundColor: mix(c, 0.1, '#FFFFFF') }]}>
-                <View style={[styles.tdBar, { backgroundColor: c }]} />
-                <Txt style={[styles.tdB, { color: c }]}>{x.d}</Txt>
-                <Txt style={[styles.tdM, { color: c }]}>{x.m}</Txt>
-              </View>
-              <View style={styles.flex1}>
-                <Txt style={styles.rowB}>{x.t}</Txt>
-                <Txt style={styles.rowS}>{x.s}</Txt>
-              </View>
-              <View style={[styles.em, i === 0 && styles.emLive]}>
-                {i === 0 ? <View style={styles.liveDot} /> : null}
-                <Txt style={[styles.emT, i === 0 && styles.emTLive]}>{x.st}</Txt>
-              </View>
-            </Pressable>
-          );
-        })}
+        {live && rows.length === 0 ? (
+          <Pressable style={styles.row} onPress={() => act('push:testquiz')} testID="practice.test.empty">
+            <View style={[styles.td, { backgroundColor: mix('#1B8AD3', 0.1, '#FFFFFF') }]}>
+              <View style={[styles.tdBar, { backgroundColor: '#1B8AD3' }]} />
+              <Txt style={[styles.tdB, { color: '#1B8AD3' }]}>PDF</Txt>
+              <Txt style={[styles.tdM, { color: '#1B8AD3' }]}>100Q</Txt>
+            </View>
+            <View style={styles.flex1}>
+              <Txt style={styles.rowB}>No PDF test series yet</Txt>
+              <Txt style={styles.rowS}>Upload a mock test PDF to generate an interactive quiz</Txt>
+            </View>
+            <View style={styles.em}>
+              <Txt style={styles.emT}>Upload</Txt>
+            </View>
+          </Pressable>
+        ) : (
+          rows.map((x, i) => {
+            const c = TEST_C[i % TEST_C.length];
+            return (
+              <Pressable
+                key={x.id || x.t}
+                style={[styles.row, i > 0 && styles.rowLine]}
+                onPress={() => act(x.id ? 'tqStart' : 'testStart', x.id)}
+                testID={`practice.test.${i}`}
+              >
+                <View style={[styles.td, { backgroundColor: mix(c, 0.1, '#FFFFFF') }]}>
+                  <View style={[styles.tdBar, { backgroundColor: c }]} />
+                  <Txt style={[styles.tdB, { color: c }]}>{x.d}</Txt>
+                  <Txt style={[styles.tdM, { color: c }]}>{x.m}</Txt>
+                </View>
+                <View style={styles.flex1}>
+                  <Txt style={styles.rowB}>{x.t}</Txt>
+                  <Txt style={styles.rowS}>{x.s}</Txt>
+                </View>
+                <View style={[styles.em, i === 0 && styles.emLive]}>
+                  {i === 0 ? <View style={styles.liveDot} /> : null}
+                  <Txt style={[styles.emT, i === 0 && styles.emTLive]}>{x.st}</Txt>
+                </View>
+              </Pressable>
+            );
+          })
+        )}
       </View>
     </View>
   );
@@ -274,17 +462,46 @@ export function TestSeries(): React.JSX.Element {
 // ---------------------------------------------------------------- Quiz history
 
 export function History(): React.JSX.Element {
+  const [, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveQuizzes = live
+    ? [...getRecentLiveQuizzes(), ...getLiveQuizzesList()].filter(
+        (q, idx, arr) => q.completed !== false && arr.findIndex(x => x.id === q.id) === idx,
+      )
+    : [];
+  const bars = live
+    ? liveQuizzes
+        .slice(0, 6)
+        .reverse()
+        .map(q => {
+          const totalQ = q.totalQuestions || q.questions?.length || 1;
+          return Math.max(0, Math.min(100, Math.round((q.score / totalQ) * 100)));
+        })
+    : HIST;
+  const firstV = bars[0] ?? 0;
+  const lastV = bars[bars.length - 1] ?? 0;
+  const subTitle = !live
+    ? 'Trending up · 58 → 74%'
+    : liveQuizzes.length > 0
+      ? `Latest · ${firstV} → ${lastV}%`
+      : 'No quiz attempts yet';
+  const countLabel = !live
+    ? `Last ${bars.length} tests`
+    : liveQuizzes.length > 0
+      ? `Last ${bars.length} test${bars.length === 1 ? '' : 's'}`
+      : 'Tap to track history & weak areas';
   return (
     <View style={styles.sec}>
       <Pressable style={styles.histc} onPress={() => act('push:history')} testID="practice.history">
         <View>
           <Txt style={[styles.tk, styles.tkHist]}>Quiz history</Txt>
-          <Txt style={styles.histB}>Trending up · 58 → 74%</Txt>
-          <Txt style={styles.histS}>Last 6 tests</Txt>
+          <Txt style={styles.histB}>{subTitle}</Txt>
+          <Txt style={styles.histS}>{countLabel}</Txt>
         </View>
         <View style={styles.bars}>
-          {HIST.map((v, i) => (
-            <View key={i} style={[styles.bar, { height: `${(v - 40) * 2}%` }, i === HIST.length - 1 && styles.barLast]}>
+          {(bars.length > 0 ? bars : [0]).map((v, i) => (
+            <View key={i} style={[styles.bar, { height: `${Math.max(15, (v - 40) * 2)}%` }, i === bars.length - 1 && styles.barLast]}>
               <View style={styles.barEmBox}>
                 <Txt style={styles.barEm}>{v}</Txt>
               </View>
@@ -301,34 +518,50 @@ export function History(): React.JSX.Element {
 const AB_C = ['#1B8AD3', '#E8890C', '#0E9A8A', '#6C5DD3'];
 
 export function AnswerBank(): React.JSX.Element {
+  const [, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const bankItems = live ? getLiveMainsQuestions().slice(0, 4) : ANSWERBANK.slice(0, 4);
   return (
     <View style={styles.sec}>
       <PH title="Answer bank" right={<PHLink label="Open bank" act="push:answerbank" testID="practice.ab.open" />} />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.abScroll} contentContainerStyle={styles.ab}>
-        {ANSWERBANK.slice(0, 4).map((q, i) => {
-          const c = AB_C[i % 4];
-          return (
-            <Pressable key={q.id} style={styles.abB} onPress={() => act('push:answer:' + q.id)} testID={`practice.ab.${q.id}`}>
-              <View style={[styles.abBar, { backgroundColor: c }]} />
-              <View style={styles.abt}>
-                <View style={[styles.abP, { backgroundColor: mix(c, 0.1, '#FFFFFF') }]}>
-                  <Txt style={[styles.abPT, { color: c }]}>{q.p}</Txt>
+      {live && bankItems.length === 0 ? (
+        <View style={styles.list}>
+          <Pressable style={styles.row} onPress={() => act('push:answerbank')} testID="practice.ab.empty">
+            <View style={styles.flex1}>
+              <Txt style={styles.rowB}>No Mains bank questions loaded yet</Txt>
+              <Txt style={styles.rowS}>Open Answer Bank or write your own prompt to evaluate</Txt>
+            </View>
+            <Icon name="chev" size={16} color="#AEB7C3" />
+          </Pressable>
+        </View>
+      ) : (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.abScroll} contentContainerStyle={styles.ab}>
+          {bankItems.map((q, i) => {
+            const c = AB_C[i % 4];
+            return (
+              <Pressable key={q.id} style={styles.abB} onPress={() => act('push:answer:' + q.id)} testID={`practice.ab.${q.id}`}>
+                <View style={[styles.abBar, { backgroundColor: c }]} />
+                <View style={styles.abt}>
+                  <View style={[styles.abP, { backgroundColor: mix(c, 0.1, '#FFFFFF') }]}>
+                    <Txt style={[styles.abPT, { color: c }]}>{q.p}</Txt>
+                  </View>
+                  <Txt style={styles.abEm}>
+                    {q.m} marks · {q.w} words
+                  </Txt>
                 </View>
-                <Txt style={styles.abEm}>
-                  {q.m} marks · {q.w} words
+                <Txt style={styles.abT} numberOfLines={3}>
+                  {q.t}
                 </Txt>
-              </View>
-              <Txt style={styles.abT} numberOfLines={3}>
-                {q.t}
-              </Txt>
-              <View style={styles.abSmall}>
-                <Icon name="doc" size={13} color={c} />
-                <Txt style={[styles.abSmallT, { color: c }]}>Model answer + rubric</Txt>
-              </View>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+                <View style={styles.abSmall}>
+                  <Icon name="doc" size={13} color={c} />
+                  <Txt style={[styles.abSmallT, { color: c }]}>Model answer + rubric</Txt>
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -357,37 +590,65 @@ function Ring({ v, of, c }: { v: number; of: number; c: string }): React.JSX.Ele
 }
 
 export function PastEvals(): React.JSX.Element {
+  const [, setHydr] = useState(0);
+  useEffect(() => subscribeLiveHydration(() => setHydr(v => v + 1)), []);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const liveEvals = live ? getLiveEvaluations() : [];
+  const rows = live
+    ? liveEvals.slice(0, 4).map(ev => {
+        const max = Number(ev.maxScore) > 0 ? Number(ev.maxScore) : 100;
+        const sc = Number.isFinite(Number(ev.score)) ? Number(ev.score) : 0;
+        return {
+          id: ev.id,
+          s: String(Math.round(sc)),
+          of: max,
+          t: ev.question || 'Mains Answer Evaluation',
+          p: ev.paper || 'GS',
+          d: formatDateShort(ev.createdAt),
+        };
+      })
+    : PASTEVALS.slice(0, 4).map(e => ({ ...e, id: undefined as string | undefined }));
   return (
     <View style={styles.sec}>
       <PH title="Past evaluations" right={<PHLink label="See all" act="push:pastevals" testID="practice.evals.all" />} />
       <View style={styles.list}>
-        {PASTEVALS.slice(0, 4).map((e, i) => {
-          const s = Number(e.s);
-          const r = s / e.of;
-          const c = r >= 0.6 ? '#1F8A5B' : r >= 0.5 ? '#E8890C' : '#D9534F';
-          return (
-            <Pressable
-              key={e.t}
-              style={[styles.row, i > 0 && styles.rowLine]}
-              onPress={() => act(i === 0 ? 'push:mainsResult' : 'push:pastevals')}
-              testID={`practice.eval.${i}`}
-            >
-              <View style={styles.rw}>
-                <Ring v={s} of={e.of} c={c} />
-                <View style={styles.rwB}>
-                  <Txt style={styles.rwBT}>{e.s}</Txt>
+        {live && rows.length === 0 ? (
+          <Pressable style={styles.row} onPress={() => act('push:mains')} testID="practice.eval.empty">
+            <View style={styles.flex1}>
+              <Txt style={styles.rowB}>No Mains evaluations yet</Txt>
+              <Txt style={styles.rowS}>Submit a handwritten or typed answer to get AI examiner scoring</Txt>
+            </View>
+            <Icon name="chev" size={16} color="#AEB7C3" />
+          </Pressable>
+        ) : (
+          rows.map((e, i) => {
+            const s = Number(e.s);
+            const r = e.of > 0 ? s / e.of : 0;
+            const c = r >= 0.6 ? '#1F8A5B' : r >= 0.5 ? '#E8890C' : '#D9534F';
+            return (
+              <Pressable
+                key={e.id || e.t}
+                style={[styles.row, i > 0 && styles.rowLine]}
+                onPress={() => act(e.id ? `push:mainsResult:${e.id}` : i === 0 ? 'push:mainsResult' : 'push:pastevals')}
+                testID={`practice.eval.${i}`}
+              >
+                <View style={styles.rw}>
+                  <Ring v={s} of={e.of} c={c} />
+                  <View style={styles.rwB}>
+                    <Txt style={styles.rwBT}>{e.s}</Txt>
+                  </View>
                 </View>
-              </View>
-              <View style={styles.flex1}>
-                <Txt style={styles.rowB}>{e.t}</Txt>
-                <Txt style={styles.rowS}>
-                  {e.p} · out of {e.of} · {e.d}
-                </Txt>
-              </View>
-              <Icon name="chev" size={16} color="#AEB7C3" />
-            </Pressable>
-          );
-        })}
+                <View style={styles.flex1}>
+                  <Txt style={styles.rowB}>{e.t}</Txt>
+                  <Txt style={styles.rowS}>
+                    {e.p} · out of {e.of} · {e.d}
+                  </Txt>
+                </View>
+                <Icon name="chev" size={16} color="#AEB7C3" />
+              </Pressable>
+            );
+          })
+        )}
       </View>
     </View>
   );

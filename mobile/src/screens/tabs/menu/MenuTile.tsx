@@ -14,13 +14,13 @@
 //              radius 6, linear(90deg,#6C5DD3,#1B8AD3), Inter 800 9.5 ls .95 #fff
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Path, Text as SvgText } from 'react-native-svg';
 import { act } from '../../../actions';
 import { Icon } from '../../../components';
 import type { IconName } from '../../../icons/iconPaths.generated';
 import { MT } from '../../../data';
-import { easeVar, useTransition } from '../../../shell/anim';
+import { easeVar } from '../../../shell/anim';
 import { font, Txt } from '../../../theme';
 import { mix } from '../homeLogic';
 import { mAct } from './menuLogic';
@@ -67,10 +67,25 @@ function Hand({ color }: { color: string }): React.JSX.Element {
   );
 }
 
-export function MenuTile({ id, kind = 'plain', art, stat, style }: { id: string; kind?: TileKind; art?: 'omr' | 'hand'; stat: string; style?: object }): React.JSX.Element {
+export function MenuTile({
+  id,
+  kind = 'plain',
+  wide = false,
+  art,
+  stat,
+  rightStat,
+  style,
+}: {
+  id: string;
+  kind?: TileKind;
+  wide?: boolean;
+  art?: 'omr' | 'hand';
+  stat: string;
+  rightStat?: string;
+  style?: object;
+}): React.JSX.Element {
   const t = MT[id];
-  const [pressed, setPressed] = React.useState(false);
-  const s = useTransition(pressed ? 0.97 : 1, 200, easeVar);
+  const s = useSharedValue(1);
   const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));
   const dark = kind === 'big';
   const bg =
@@ -87,23 +102,31 @@ export function MenuTile({ id, kind = 'plain', art, stat, style }: { id: string;
     </View>
   );
   const stColor = dark ? '#FFD27A' : t.c;
+  const isWide = wide || kind === 'wide';
   const st = (
-    <View style={[styles.st, kind === 'wide' && styles.stWide]}>
-      <View style={[styles.stDot, { backgroundColor: stColor }]} />
-      <Txt style={[styles.stT, { color: stColor }]}>{stat}</Txt>
+    <View style={[styles.st, isWide && styles.stWide]}>
+      <View style={styles.stLeft}>
+        <View style={[styles.stDot, { backgroundColor: stColor }]} />
+        <Txt style={[styles.stT, { color: stColor }]}>{stat}</Txt>
+      </View>
+      {rightStat ? <Txt style={[styles.stRight, dark && styles.stRightDark]}>{rightStat}</Txt> : null}
     </View>
   );
   return (
     <Animated.View style={[styles.wrap, style, anim]}>
       <Pressable
         onPress={() => act(mAct(id))}
-        onPressIn={() => setPressed(true)}
-        onPressOut={() => setPressed(false)}
-        style={[styles.mt, kind === 'big' && styles.big, kind === 'wide' && styles.wide, bg]}
+        onPressIn={() => {
+          s.value = withTiming(0.97, { duration: 120, easing: easeVar });
+        }}
+        onPressOut={() => {
+          s.value = withTiming(1, { duration: 150, easing: easeVar });
+        }}
+        style={[styles.mt, kind === 'big' && styles.big, isWide && styles.wide, kind === 'ai' && isWide && styles.wideAi, bg]}
         testID={`menu.tile.${id}`}
       >
         {art === 'omr' ? <Omr /> : art === 'hand' ? <Hand color={t.c} /> : null}
-        {kind === 'wide' ? (
+        {isWide ? (
           <>
             <View style={styles.wideIc}>{ic}</View>
             <View style={styles.flex1}>
@@ -148,6 +171,7 @@ const styles = StyleSheet.create({
     backgroundImage: 'radial-gradient(90% 60% at 100% 0%, rgba(255,255,255,0.18), transparent 60%), linear-gradient(165deg, #4A3DB0, #6C5DD3 60%, #8A7BEA)',
   },
   wide: { minHeight: 0, flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: '#fff' },
+  wideAi: { paddingRight: 44 },
   wideIc: { width: 40 },
   ic: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   b: { ...font('sans', 700), fontSize: 14.5, lineHeight: 17.4, color: '#14161C', marginTop: 12 },
@@ -155,10 +179,13 @@ const styles = StyleSheet.create({
   bDark: { ...font('book', 500), fontSize: 20, lineHeight: 24, color: '#fff' },
   small: { fontSize: 11.5, lineHeight: 15.525, color: '#7A8494', marginTop: 4 },
   smallDark: { color: 'rgba(255,255,255,0.75)' },
-  st: { marginTop: 'auto', paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  st: { marginTop: 'auto', paddingTop: 10, width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 5 },
+  stLeft: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   stWide: { marginTop: 0, paddingTop: 6 },
   stDot: { width: 6, height: 6, borderRadius: 3 },
   stT: { ...font('sans', 700), fontSize: 11.5, lineHeight: 16.675 },
+  stRight: { ...font('sans', 700), fontSize: 11, lineHeight: 16, color: '#7A8494' },
+  stRightDark: { color: 'rgba(255, 255, 255, 0.85)' },
   omr: { position: 'absolute', left: 16, bottom: 46 },
   hand: { position: 'absolute', right: -6, top: 10, opacity: 0.3 },
   ai: { position: 'absolute', top: 14, right: 14, paddingVertical: 3, paddingHorizontal: 7, borderRadius: 6, backgroundImage: 'linear-gradient(90deg, #6C5DD3, #1B8AD3)' },

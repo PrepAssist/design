@@ -23,6 +23,11 @@ import { Icon } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
 import { easeVar, useTransition } from '../../shell/anim';
+import { doc, getDocFromServer } from 'firebase/firestore';
+import { checkExtractorHealthAPI } from '../../services/api';
+import { auth, db, storage } from '../../services/firebase';
+import { safeFs } from '../../services/safeFs';
+import { getCurrentUid, isDemoHarnessMode } from '../../services/session';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { ME } from './mePage';
@@ -136,8 +141,40 @@ function Handshake({
 }): React.JSX.Element {
   const [ok, setOk] = useState(false);
   useEffect(() => {
-    const t = setTimeout(() => setOk(true), 500 + i * 420);
-    return () => clearTimeout(t);
+    if (isDemoHarnessMode()) {
+      const t = setTimeout(() => setOk(true), 500 + i * 420);
+      return () => clearTimeout(t);
+    }
+    let alive = true;
+    const runProbe = async () => {
+      const startDelay = new Promise<void>(r => setTimeout(() => r(), 250 + i * 120));
+      let healthy = true;
+      try {
+        if (i === 0) {
+          if (auth.currentUser) await auth.currentUser.getIdToken();
+          healthy = Boolean(auth.app);
+        } else if (i === 1) {
+          const uid = getCurrentUid();
+          if (uid) await getDocFromServer(doc(db, 'users', uid));
+          healthy = true;
+        } else if (i === 2) {
+          const res = await checkExtractorHealthAPI();
+          healthy = res.ok;
+        } else if (i === 3) {
+          healthy = Boolean(storage.app);
+        } else {
+          healthy = Boolean(safeFs.isAvailable() && safeFs.CachesDirectoryPath);
+        }
+      } catch {
+        healthy = false;
+      }
+      await startDelay;
+      if (alive && healthy) setOk(true);
+    };
+    runProbe().catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, [i]);
   // .ss-hi{transition:all .3s} (ease): background and colour move to the .ok values
   const v = useTransition(ok ? 1 : 0, 300);
@@ -165,14 +202,35 @@ function Status(): React.JSX.Element {
   );
   const [lat, setLat] = useState(42);
   const [n, setN] = useState(0);
+  const [allOk, setAllOk] = useState(true);
   useEffect(() => {
-    const t = setInterval(() => {
-      const v = Math.round(36 + Math.random() * 14);
-      setHist(h => [...h.slice(1), v]);
-      setLat(v);
+    if (isDemoHarnessMode()) {
+      const t = setInterval(() => {
+        const v = Math.round(36 + Math.random() * 14);
+        setHist(h => [...h.slice(1), v]);
+        setLat(v);
+        setN(x => x + 1);
+      }, 1100);
+      return () => clearInterval(t);
+    }
+    let alive = true;
+    const probe = async () => {
+      const res = await checkExtractorHealthAPI();
+      if (!alive) return;
+      const clampedBar = Math.min(80, Math.max(24, Math.round(res.latencyMs / 8)));
+      setHist(h => [...h.slice(1), clampedBar]);
+      setLat(res.latencyMs);
+      setAllOk(res.ok);
       setN(x => x + 1);
-    }, 1100);
-    return () => clearInterval(t);
+    };
+    probe().catch(() => {});
+    const t = setInterval(() => {
+      probe().catch(() => {});
+    }, 3500);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
   }, []);
   return (
     <View style={[ME.page, s.ss]}>
@@ -183,7 +241,7 @@ function Status(): React.JSX.Element {
           <Pulse />
         </View>
       </View>
-      <Txt style={s.t}>All systems operational</Txt>
+      <Txt style={s.t}>{allOk ? 'All systems operational' : 'Service connection slow'}</Txt>
       <Txt style={s.s}>
         {'Every PrepAssist service is responding · checked '}
         <Txt style={s.ago}>{n < 2 ? 'just now' : n + 's ago'}</Txt>

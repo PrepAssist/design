@@ -16,16 +16,20 @@
 //                18.85px; .ab-rev #F1F4F8 / #14161C (chevd 15 turns 180deg in .25s when open); .ab-ev #14161C / #fff
 //   .ab-model    margin-top 14, padding-top 4, tabIn .35s; .ab-html 13.5px / 20.925px #3A404B; .ab-fw rows;
 //                .ab-mf row space-between, margin-top 8, padding 10 12, radius 14, #F7F9FB
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { act } from '../../actions';
-import { Icon, RichText } from '../../components';
+import { Btn, Icon, RichText } from '../../components';
 import { AB_META, ANSWERBANK, MODEL } from '../../data';
 import type { AnswerbankItem } from '../../data';
+import { push, toast } from '../../navigation/nav';
 import type { ViewDef } from '../../navigation/routes';
-import { easeCss, useTransition } from '../../shell/anim';
-import { useStore } from '../../store';
+import { getLiveMainsQuestions, setLiveMainsQuestions } from '../../services/bootstrap';
+import { saveCloudNote } from '../../services/cloud_notes';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
+import { fetchMainsQuestionsFromFirestore } from '../../services/sync';
+import { getS, setS, useStore } from '../../store';
 import { EASE, font, Txt } from '../../theme';
 import { Ch2 } from './parts/Ch2';
 import { Seg } from './parts/Seg';
@@ -75,7 +79,19 @@ const s = StyleSheet.create({
   mfLt: { fontSize: 11.5, lineHeight: 16.675, color: '#7A8494' },
   mfB: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   mfBt: { ...font('sans', 700), fontSize: 12.5, lineHeight: 18.125, color: '#1B8AD3' },
+  empty: { marginTop: 14, padding: 18, borderRadius: 18, backgroundColor: '#FFFFFF', boxShadow: '0px 0px 0px 1px #E6EBF1', gap: 10 },
+  emptyT: { ...font('serif', 600), fontSize: 17, lineHeight: 23, color: '#14161C' },
+  emptyP: { fontSize: 13.5, lineHeight: 20, color: '#7A8494' },
+  chevOpen: { transform: [{ rotate: '180deg' }] },
+  moreWrap: { marginTop: 14 },
 });
+
+const PAPER_COLORS: Record<string, string> = {
+  'GS I': '#E8890C',
+  'GS II': '#1667B0',
+  'GS III': '#3B5BCC',
+  'GS IV': '#C8622B',
+};
 
 const html = {
   base: { fontSize: 13.5, lineHeight: 20.925, color: '#3A404B' },
@@ -84,16 +100,17 @@ const html = {
 };
 
 /** `.ab-model`: `animation: tabIn .35s var(--ease)` */
-function AbModel({ q, qc }: { q: AnswerbankItem; qc: string }): React.JSX.Element {
+function AbModel({ q, qc, live }: { q: AnswerbankItem; qc: string; live: boolean }): React.JSX.Element {
   const p = useSharedValue(0);
   useEffect(() => {
     p.value = withTiming(1, { duration: 350, easing: easeVar });
   }, [p]);
   const a = useAnimatedStyle(() => ({ opacity: p.value, transform: [{ translateY: 6 * (1 - p.value) }] }));
+  const hasFw = Boolean(q.fw && q.fw.length > 0);
   return (
     <Animated.View style={[s.model, a]}>
-      {q.fw ? (
-        q.fw.map((f, i) => (
+      {hasFw ? (
+        q.fw!.map((f, i) => (
           <View key={i} style={s.fw}>
             <View style={[s.fwN, { backgroundColor: qc }]}>
               <Txt style={s.fwNt}>{i + 1}</Txt>
@@ -104,35 +121,61 @@ function AbModel({ q, qc }: { q: AnswerbankItem; qc: string }): React.JSX.Elemen
             </View>
           </View>
         ))
-      ) : (
+      ) : !live ? (
         <RichText html={MODEL} styles={html} />
-      )}
-      <View style={s.mf}>
-        <View style={s.mfL}>
-          <Icon name="spark" size={14} color="#7A8494" />
-          <Txt style={s.mfLt}>Framework by PrepAssist faculty</Txt>
+      ) : (
+        <View style={s.fw}>
+          <Txt style={s.fwP}>Model framework is not yet available for this question. Tap “Evaluate my answer” to get a tailored model answer after evaluation.</Txt>
         </View>
-        <Pressable style={s.mfB} onPress={() => act('toast:Saved to your notes')}>
-          <Icon name="bookmark" size={14} color="#1B8AD3" />
-          <Txt style={s.mfBt}>Save</Txt>
-        </Pressable>
-      </View>
+      )}
+      {!live || hasFw ? (
+        <View style={s.mf}>
+          <View style={s.mfL}>
+            <Icon name="spark" size={14} color="#7A8494" />
+            <Txt style={s.mfLt}>Framework by PrepAssist faculty</Txt>
+          </View>
+          <Pressable
+            style={s.mfB}
+            onPress={() => {
+              const uid = getCurrentUid();
+              if (!live || !uid) {
+                act('toast:Saved to your notes');
+                return;
+              }
+              const frameworkMd = q.fw!
+                .map((f, idx) => `## ${idx + 1}. ${f[0]}\n${f[1]}`)
+                .join('\n\n');
+              saveCloudNote({
+                userId: uid,
+                title: q.t,
+                content: `**${q.p} · ${q.m} marks · ${q.w} words**\n\n${frameworkMd}`,
+                subject: q.p || 'General Studies',
+                type: 'text',
+                categoryType: 'core',
+              })
+                .then(() => toast('Saved framework to Notes Tracker', 'bookmark'))
+                .catch(err => toast(toFriendlyError(err), 'x'));
+            }}>
+            <Icon name="bookmark" size={14} color="#1B8AD3" />
+            <Txt style={s.mfBt}>Save</Txt>
+          </Pressable>
+        </View>
+      ) : null}
     </Animated.View>
   );
 }
 
 function Chev({ open }: { open: boolean }): React.JSX.Element {
-  const r = useTransition(open ? 1 : 0, 250, easeCss);
-  const a = useAnimatedStyle(() => ({ transform: [{ rotate: `${r.value * 180}deg` }] }));
   return (
-    <Animated.View style={a}>
+    <View style={open ? s.chevOpen : undefined}>
       <Icon name="chevd" size={15} color="#14161C" />
-    </Animated.View>
+    </View>
   );
 }
 
-function Card({ q, hi, open }: { q: AnswerbankItem; hi: boolean; open: boolean }): React.JSX.Element {
-  const M = AB_META[q.id] || { topic: q.p, c: '#1B8AD3' };
+const Card = React.memo(function Card({ q, hi, open, live }: { q: AnswerbankItem; hi: boolean; open: boolean; live: boolean }): React.JSX.Element {
+  const fallbackTopic = q.fw?.[0]?.[0]?.replace(/^Topic ·\s*/i, '').trim() || q.p;
+  const M = AB_META[q.id] || { topic: fallbackTopic, c: PAPER_COLORS[q.p] || '#1B8AD3' };
   const qc = M.c;
   const isHi = hi && !!q.hi;
   return (
@@ -164,19 +207,64 @@ function Card({ q, hi, open }: { q: AnswerbankItem; hi: boolean; open: boolean }
           <Txt style={[s.actT, { color: '#14161C' }]}>{open ? 'Hide answer' : 'Model answer'}</Txt>
           <Chev open={open} />
         </Pressable>
-        <Pressable style={[s.actB, { backgroundColor: '#14161C' }]} onPress={() => act(`mainsWith:${q.id}`)} testID={`answerbank.eval.${q.id}`}>
+        <Pressable
+          style={[s.actB, { backgroundColor: '#14161C' }]}
+          onPress={() => {
+            if (live) {
+              setS({
+                mvSeed: { q: isHi && q.hi ? q.hi : q.t, paper: q.p },
+                mv: { ...getS().mv, limit: q.w >= 1000 ? 1000 : q.w || 250 },
+              });
+              push('mains');
+            } else {
+              act(`mainsWith:${q.id}`);
+            }
+          }}
+          testID={`answerbank.eval.${q.id}`}>
           <Txt style={[s.actT, { color: '#FFFFFF' }]}>Evaluate my answer</Txt>
           <Icon name="arrow" size={15} color="#FFFFFF" />
         </Pressable>
       </View>
-      {open ? <AbModel q={q} qc={qc} /> : null}
+      {open ? <AbModel q={q} qc={qc} live={live} /> : null}
     </View>
   );
-}
+});
+
+const AB_PAGE_SIZE = 15;
 
 function AnswerbankScreen(): React.JSX.Element {
   const B = useStore(st => st.ab);
-  const list = ANSWERBANK.filter(q => B.p === 'All' || q.p === B.p);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const [liveQs, setLiveQs] = useState<AnswerbankItem[]>(() => (live ? getLiveMainsQuestions() : []));
+  const [loading, setLoading] = useState<boolean>(false);
+  const [visibleCount, setVisibleCount] = useState<number>(AB_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleCount(AB_PAGE_SIZE);
+  }, [B.p, B.lang]);
+  useEffect(() => {
+    if (!live) return;
+    let alive = true;
+    const lang = B.lang === 'hi' ? 'Hindi' : 'English';
+    setLoading(true);
+    fetchMainsQuestionsFromFirestore(lang)
+      .then(items => {
+        if (!alive) return;
+        setLiveQs(items);
+        if (lang === 'English') setLiveMainsQuestions(items);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [live, B.lang]);
+
+  const bank = live ? liveQs : ANSWERBANK;
+  const list = useMemo(() => bank.filter(q => B.p === 'All' || q.p === B.p), [bank, B.p]);
+  const visibleList = useMemo(() => list.slice(0, visibleCount), [list, visibleCount]);
+  const remaining = Math.max(0, list.length - visibleList.length);
   return (
     <View style={s.page}>
       <TlHero
@@ -184,7 +272,7 @@ function AnswerbankScreen(): React.JSX.Element {
         title={['Model answers, ', 'decoded']}
         sub="Study examiner-ready frameworks, then write your own and get it evaluated."
         stats={[
-          [String(ANSWERBANK.length), 'questions'],
+          [String(bank.length), 'questions'],
           ['GS I–IV', 'papers'],
           ['EN · हिं', 'languages'],
         ]}
@@ -200,9 +288,37 @@ function AnswerbankScreen(): React.JSX.Element {
         />
       </View>
       <Ch2 items={['All', 'GS I', 'GS II', 'GS III', 'GS IV'].map(p => ({ label: p === 'All' ? 'All papers' : p, act: `abP:${p}`, on: B.p === p }))} />
-      {list.map(q => (
-        <Card key={q.id} q={q} hi={B.lang === 'hi'} open={!!B.open[q.id]} />
-      ))}
+      {live && list.length === 0 ? (
+        <View style={s.empty} testID="answerbank.empty">
+          <Txt style={s.emptyT}>{loading ? 'Loading Mains questions…' : 'No model questions available'}</Txt>
+          <Txt style={s.emptyP}>
+            {loading
+              ? 'Fetching Mains Answer Bank items from your workspace.'
+              : B.p !== 'All'
+                ? `No questions found for ${B.p}. Switch to All papers or write a custom Mains question.`
+                : 'No questions synced for this language yet. You can still write and evaluate any Mains question.'}
+          </Txt>
+          {!loading ? (
+            <Btn variant="ink" wide icon="pen" label="Write & evaluate custom answer" onPress={() => push('mains')} />
+          ) : null}
+        </View>
+      ) : (
+        <>
+          {visibleList.map(q => (
+            <Card key={q.id} q={q} hi={B.lang === 'hi'} open={!!B.open[q.id]} live={live} />
+          ))}
+          {remaining > 0 ? (
+            <View style={s.moreWrap}>
+              <Btn
+                variant="line"
+                wide
+                label={`Show more questions (${remaining} remaining)`}
+                onPress={() => setVisibleCount(c => c + AB_PAGE_SIZE)}
+              />
+            </View>
+          ) : null}
+        </>
+      )}
     </View>
   );
 }

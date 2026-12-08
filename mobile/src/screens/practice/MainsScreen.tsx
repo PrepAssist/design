@@ -23,17 +23,22 @@
 //   #mvRun        margin-top 18: the pen CTA, or the evaluating box
 //   .mv-note      row centred gap 6, margin-top 10, 12.5px / 18.125px #7A8494; spark 14 #6C5DD3
 // After mvProcess() the HTML turns this page into the evaluation report in place (top.id = 'mainsResult').
-import React, { useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Image, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import type { DimensionValue } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { act } from '../../actions';
 import { mainsRender, mvCount, mvSetQ } from '../../actions/practice';
 import { Icon, PenCTA, pageHeaderActStyle } from '../../components';
-import { ANSWERBANK } from '../../data';
+import { toast } from '../../navigation/nav';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
-import { useStore } from '../../store';
+import { CREDIT_COSTS } from '../../services/credits';
+import { addMainsPageFile, getMainsPageFiles } from '../../services/quizHelpers';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { getPendingSharePayload, markShareDispatched } from '../../services/shareIntent';
+import { setS, useStore } from '../../store';
 import { easeCss, useTransition } from '../../shell/anim';
+import { usePageScrollTo } from '../../shell/PageLayer';
 import { font, fontPx, Txt } from '../../theme';
 import { wcPct, wordCount } from './logic/mains';
 import { HandPage } from './parts/HandPage';
@@ -107,7 +112,21 @@ function Lab({ children, req }: { children: string; req?: boolean }): React.JSX.
   );
 }
 
-function Area({ value, onChange, rows, placeholder, testID }: { value: string; onChange: (v: string) => void; rows: number; placeholder: string; testID: string }): React.JSX.Element {
+function Area({
+  value,
+  onChange,
+  rows,
+  placeholder,
+  testID,
+  onFocus,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  rows: number;
+  placeholder: string;
+  testID: string;
+  onFocus?: () => void;
+}): React.JSX.Element {
   const [f, setF] = useState(false);
   return (
     <TextInput
@@ -120,7 +139,10 @@ function Area({ value, onChange, rows, placeholder, testID }: { value: string; o
       placeholderTextColor="#757575"
       // unfocused, a textarea shows its text from the top (Android scrolls a multiline input to the caret)
       selection={f ? undefined : { start: 0, end: 0 }}
-      onFocus={() => setF(true)}
+      onFocus={() => {
+        setF(true);
+        onFocus?.();
+      }}
       onBlur={() => setF(false)}
       testID={testID}
     />
@@ -142,14 +164,67 @@ function WordMeter({ wc, limit }: { wc: number; limit: number }): React.JSX.Elem
   );
 }
 
+const DEFAULT_MV_STEPS = [
+  'Reading your handwriting',
+  'Mapping content to the syllabus',
+  'Checking structure & word count',
+  'Comparing with model answers',
+  'Writing examiner feedback',
+];
+
 function Panel(): React.JSX.Element {
   const V = useStore(st => st.mv);
+  const mvSeed = useStore(st => st.mvSeed);
   const credits = useStore(st => st.me.credits);
   const rows = useStore(st => st.mvProcRows);
   const steps = useStore(st => st.mvProcSteps);
-  useEffect(() => mainsRender(), []);
-  const q = V.q || ANSWERBANK[0].t;
+  const live = isLiveSession() && !isDemoHarnessMode();
+  useEffect(() => {
+    if (!live) {
+      mainsRender();
+      return;
+    }
+    if (mvSeed?.q) {
+      setS(st => ({
+        mv: { ...st.mv, q: mvSeed.q },
+        mvSeed: null,
+      }));
+    }
+    const pending = getPendingSharePayload();
+    if (pending && (pending.type === 'image' || pending.type === 'document') && pending.files?.length) {
+      const first = pending.files[0];
+      if (first?.uri) {
+        const name = first.name || (first.mimeType?.includes('pdf') ? 'answer_copy.pdf' : 'shared_page.jpg');
+        const mimeType = first.mimeType || (/\.pdf$/i.test(name) ? 'application/pdf' : 'image/jpeg');
+        const isAccepted =
+          mimeType.startsWith('image/') ||
+          mimeType === 'application/pdf' ||
+          /\.(jpg|jpeg|png|webp|heic|heif|pdf)$/i.test(name);
+        if (isAccepted) {
+          const existing = getMainsPageFiles();
+          if (!existing.some(f => f.uri === first.uri)) {
+            addMainsPageFile({ uri: first.uri, name, mimeType });
+            setS(st => ({
+              mv: {
+                ...st.mv,
+                mode: 'hand',
+                pages: Math.min(4, Math.max(1, getMainsPageFiles().length)),
+              },
+            }));
+            toast('Shared file attached to Mains answer', 'check');
+          }
+          markShareDispatched();
+        }
+      }
+    }
+  }, [live, mvSeed]);
+  const scrollTo = usePageScrollTo();
+  const panelY = useRef(0);
+  const ansY = useRef(0);
+  const q = V.q;
   const wc = wordCount(V.typed);
+  const wordLimits = live ? [200, 250, 300, 1000] : [150, 250, 300, 1000];
+  const creditCost = live ? CREDIT_COSTS.mains : 20;
   return (
     <View style={s.page}>
       <TlHero
@@ -158,11 +233,15 @@ function Panel(): React.JSX.Element {
         sub="Examiner-style scoring on structure, content, relevance and presentation — with your own notes as context."
         stats={[
           ['~2 min', 'per answer'],
-          ['20', 'credits'],
+          [String(creditCost), 'credits'],
           [String(credits), 'you have'],
         ]}
       />
-      <View style={s.panel}>
+      <View
+        style={s.panel}
+        onLayout={e => {
+          panelY.current = e.nativeEvent.layout.y;
+        }}>
         <Seg
           kind="sg2"
           items={[
@@ -171,18 +250,18 @@ function Panel(): React.JSX.Element {
           ]}
         />
         <Lab req>Question</Lab>
-        <Area value={q} onChange={mvSetQ} rows={4} placeholder="Paste or type the question you answered…" testID="mains.q" />
+        <Area value={q} onChange={mvSetQ} rows={4} placeholder="Paste or type the question you answered…" testID="mains.q" onFocus={() => scrollTo?.(panelY.current - 8)} />
         <Pressable style={s.pick} onPress={() => act('push:answerbank')}>
           <Icon name="bank" size={15} color={TEAL} />
           <Txt style={s.pickT}>Pick from the Answer Bank</Txt>
         </Pressable>
         <Lab>Word limit</Lab>
-        <Seg kind="cx" items={[150, 250, 300, 1000].map(n => ({ label: String(n), act: `mvLim:${n}`, on: V.limit === n }))} />
+        <Seg kind="cx" items={wordLimits.map(n => ({ label: String(n), act: `mvLim:${n}`, on: V.limit === n }))} />
         <Lab>Evaluation context</Lab>
         <View style={s.ctx}>
           {(
             [
-              ['notes', 'Use my notes on this topic', 'Fundamental Rights notebook · 2 files'],
+              ['notes', 'Use my notes on this topic', 'Your saved notes & extracts for this topic'],
               ['ca', 'Add current-affairs context', 'Relevant stories from the last 12 months'],
             ] as const
           ).map(([k, b, sm]) => (
@@ -201,19 +280,30 @@ function Panel(): React.JSX.Element {
             <View style={s.drop}>
               {V.pages ? (
                 <View style={s.thumbs}>
-                  {Array.from({ length: V.pages }, (_, k) => (
-                    <View key={k} style={s.th}>
-                      <View style={s.thShadow}>
-                        <View style={s.thPage}>
-                          <HandPage seed={k + 1} width={84} height={112} />
+                  {(() => {
+                    const files = getMainsPageFiles();
+                    return Array.from({ length: V.pages }, (_, k) => {
+                      const f = files[k];
+                      const isImg = f && f.uri && (f.mimeType?.startsWith('image/') || /\.(jpg|jpeg|png|webp|heic|heif)$/i.test(f.name || ''));
+                      return (
+                        <View key={k} style={s.th}>
+                          <View style={s.thShadow}>
+                            <View style={s.thPage}>
+                              {isImg ? (
+                                <Image source={{ uri: f.uri }} style={{ width: 84, height: 112 }} resizeMode="cover" />
+                              ) : (
+                                <HandPage seed={k + 1} width={84} height={112} />
+                              )}
+                            </View>
+                          </View>
+                          <Txt style={s.thT}>Page {k + 1}</Txt>
+                          <Pressable style={s.thX} onPress={() => act('mvDel', String(k))} accessibilityLabel="Remove page">
+                            <Icon name="close" size={12} color="#FFFFFF" />
+                          </Pressable>
                         </View>
-                      </View>
-                      <Txt style={s.thT}>Page {k + 1}</Txt>
-                      <Pressable style={s.thX} onPress={() => act('mvDel')} accessibilityLabel="Remove page">
-                        <Icon name="close" size={12} color="#FFFFFF" />
-                      </Pressable>
-                    </View>
-                  ))}
+                      );
+                    });
+                  })()}
                 </View>
               ) : (
                 <>
@@ -232,7 +322,7 @@ function Panel(): React.JSX.Element {
                     ['file', 'PDF'],
                   ] as const
                 ).map(([ic, l]) => (
-                  <Pressable key={l} style={s.srcB} onPress={() => act('mvAdd')} testID={`mains.add.${l}`}>
+                  <Pressable key={l} style={s.srcB} onPress={() => act(`mvAdd:${ic}`)} testID={`mains.add.${l}`}>
                     <Icon name={ic} size={19} color={TEAL} />
                     <Txt style={s.srcT}>{l}</Txt>
                   </Pressable>
@@ -241,23 +331,33 @@ function Panel(): React.JSX.Element {
             </View>
           </>
         ) : (
-          <>
+          <View
+            onLayout={e => {
+              ansY.current = e.nativeEvent.layout.y;
+            }}>
             <Lab>Your answer</Lab>
-            <Area value={V.typed} onChange={mvCount} rows={9} placeholder="Start typing your answer…" testID="mains.typed" />
+            <Area
+              value={V.typed}
+              onChange={mvCount}
+              rows={9}
+              placeholder="Start typing your answer…"
+              testID="mains.typed"
+              onFocus={() => scrollTo?.(panelY.current + ansY.current - 8)}
+            />
             <WordMeter wc={wc} limit={V.limit} />
-          </>
+          </View>
         )}
       </View>
       <View style={s.run}>
         {rows >= 0 ? (
-          <ProcBox title="Evaluating your answer…" steps={steps} done={rows} />
+          <ProcBox title="Evaluating your answer…" steps={steps.length ? steps : DEFAULT_MV_STEPS} done={rows} />
         ) : (
           <PenCTA label="Run UPSC evaluation" onPress={() => act('mvRun')} accessibilityLabel="Run UPSC evaluation" />
         )}
       </View>
       <View style={s.note}>
         <Icon name="spark" size={14} color="#6C5DD3" />
-        <Txt style={s.noteT}>Uses 20 AI credits · you have {credits}</Txt>
+        <Txt style={s.noteT}>Uses {creditCost} AI credits · you have {credits}</Txt>
       </View>
     </View>
   );

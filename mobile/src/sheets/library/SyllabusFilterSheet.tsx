@@ -4,7 +4,7 @@ import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon, SheetFrame } from '../../components';
-import { SYL } from '../../data';
+import { getSyllabusSource } from '../../screens/library/syllabus/syl';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 
@@ -12,6 +12,7 @@ const GSC: Record<string, string> = { gs1: '#E8890C', gs2: '#1B8AD3', gs3: '#2F8
 
 function SyllabusFilterSheet(): React.JSX.Element {
   const currentP = useStore(s => s.syl.p);
+  const source = getSyllabusSource();
   const options = ['All', 'gs1', 'gs2', 'gs3', 'gs4'];
 
   return (
@@ -21,8 +22,9 @@ function SyllabusFilterSheet(): React.JSX.Element {
           const isOn = currentP === g;
           const bgDot = g === 'All' ? '#14161C' : GSC[g];
           const name = g === 'All' ? 'All papers' : `GS Paper ${['I', 'II', 'III', 'IV'][Number(g[2]) - 1]}`;
-          const countGroups = `${SYL.filter(x => g === 'All' || x.p === g).length} concept groups`;
-          const totalConcepts = SYL.filter(x => g === 'All' || x.p === g).reduce((sum, x) => sum + x.t.length, 0);
+          const matching = source.filter(x => g === 'All' || x.p === g);
+          const countGroups = `${matching.length} concept groups`;
+          const totalConcepts = matching.reduce((sum, x) => sum + x.t.length, 0);
 
           return (
             <Pressable

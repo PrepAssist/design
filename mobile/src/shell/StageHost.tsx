@@ -24,14 +24,18 @@ const styles = StyleSheet.create({
 function StageView({ name }: { name: Stage }): React.JSX.Element {
   const on = useStore(s => s.stage === name);
   const shown = useStore(s => s.stageShown);
-  const opacity = useSharedValue(0);
+  const opacity = useSharedValue(on ? 1 : 0);
   // stageIn restarts whenever the stage gets `.on` again
   useEffect(() => {
     if (!on) return;
+    if (name === 'app') {
+      opacity.value = 1;
+      return;
+    }
     opacity.value = 0;
     opacity.value = withTiming(1, { duration: durations.stageIn, easing: easeVar });
     // `shown` changes on every go() that switches stage
-  }, [on, shown, opacity]);
+  }, [name, on, shown, opacity]);
   const anim = useAnimatedStyle(() => ({ opacity: opacity.value }));
   if (name === 'app') {
     return (

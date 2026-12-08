@@ -41,7 +41,7 @@ const richArticle = {
   i: { ...font('read', 400, true) },
 };
 
-export function ModelBox({ id, title, open, article, style }: { id: 'abModel' | 'evModel'; title: string; open: boolean; article?: boolean; style?: StyleProp<ViewStyle> }): React.JSX.Element {
+export function ModelBox({ id, title, open, article, html, style }: { id: 'abModel' | 'evModel'; title: string; open: boolean; article?: boolean; html?: string; style?: StyleProp<ViewStyle> }): React.JSX.Element {
   const t = useTheme();
   const [h, setH] = useState(0);
   const mh = useTransition(open ? 1400 : 150, 600);
@@ -51,7 +51,7 @@ export function ModelBox({ id, title, open, article, style }: { id: 'abModel' | 
       <Eyebrow style={s.eb}>{title}</Eyebrow>
       <Animated.View style={[s.body, a]}>
         <View onLayout={e => setH(e.nativeEvent.layout.height)}>
-          <RichText html={MODEL} styles={article ? richArticle : rich} />
+          <RichText html={html || MODEL} styles={article ? richArticle : rich} />
         </View>
         {open ? null : <View style={[s.fade, { backgroundImage: `linear-gradient(rgba(255, 255, 255, 0), ${palettes.free.paper})` }]} pointerEvents="none" />}
       </Animated.View>

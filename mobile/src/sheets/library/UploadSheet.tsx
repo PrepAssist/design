@@ -2,8 +2,11 @@
 import React from 'react';
 import { act } from '../../actions';
 import { Icon, SheetFrame, SheetList, SheetListItem } from '../../components';
+import { closeSheet, push } from '../../navigation/nav';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 
 function UploadSheet(): React.JSX.Element {
+  const live = isLiveSession() && !isDemoHarnessMode();
   const items = [
     { ic: 'camera' as const, t: 'Scan pages', d: 'Use your camera' },
     { ic: 'file' as const, t: 'Upload a PDF', d: 'Books, notes, reports' },
@@ -19,7 +22,15 @@ function UploadSheet(): React.JSX.Element {
             subtitle={it.d}
             icon={it.ic}
             after={<Icon name="chev" />}
-            onPress={() => act('uploaded')}
+            onPress={() => {
+              if (!live) {
+                act('uploaded');
+                return;
+              }
+              closeSheet();
+              push('upload');
+              act('upPick', it.ic === 'camera' ? 'cam' : 'pdf');
+            }}
             testID={`sheet.upload.${it.ic}`}
           />
         ))}

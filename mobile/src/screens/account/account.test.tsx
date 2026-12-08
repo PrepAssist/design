@@ -4,6 +4,7 @@ import { Txt } from '../../theme/Txt';
 import wallet from './WalletScreen';
 import account from './AccountScreen';
 import upgrade from './UpgradeScreen';
+import payments from './PaymentsScreen';
 import { resetStore } from '../../store';
 
 function texts(el: React.ReactElement): string {
@@ -39,6 +40,12 @@ describe('account screens render their copy', () => {
     const W = upgrade.Screen;
     expect(texts(<W arg={undefined} entryKey={1} />)).toContain(
       'Instant credit top-ups',
+    );
+  });
+  it('payments', () => {
+    const W = payments.Screen;
+    expect(texts(<W arg={undefined} entryKey={1} />)).toContain(
+      'No payments yet',
     );
   });
 });

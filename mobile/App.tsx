@@ -2,6 +2,7 @@ import React from 'react';
 import { StatusBar, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ErrorBoundary } from './src/shell/ErrorBoundary';
 import { Shell } from './src/shell/Shell';
 import { useStore } from './src/store';
 
@@ -28,7 +29,9 @@ function App(): React.JSX.Element {
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
         <StatusBar barStyle={darkStatus ? 'light-content' : 'dark-content'} hidden={zeroInsets} animated={false} />
-        <Shell />
+        <ErrorBoundary>
+          <Shell />
+        </ErrorBoundary>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

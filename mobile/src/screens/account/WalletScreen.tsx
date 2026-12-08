@@ -15,6 +15,8 @@ import { PLAN_CAP, PLAN_N } from '../../data/plans';
 import { today } from '../../env/clock';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
+import { CREDIT_COSTS } from '../../services/credits';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
 import { font, fontPx, Txt, useTheme } from '../../theme';
 import { addD, fmtShort, ME, mixWhite } from './mePage';
@@ -27,9 +29,17 @@ const COSTS: [IconName, string, number, string][] = [
   ['spark', 'Mentor answer', 2, '#6C5DD3'],
 ];
 
+const LIVE_COSTS: [IconName, string, number, string][] = [
+  ['scale', 'Mains evaluation', CREDIT_COSTS.mains, '#E8890C'],
+  ['bolt', 'Prelims test', CREDIT_COSTS.prelimsAi, '#1B8AD3'],
+  ['mindmap', 'AI mindmap', CREDIT_COSTS.mindmap, '#0E9A8A'],
+  ['spark', 'Mentor answer', CREDIT_COSTS.mentor, '#6C5DD3'],
+];
+
 /** .me-tier.lt per plan (L3293-L3295) */
 export const TIER_LT = {
   free: { bg: '#F1F5FA', bd: '#E1E8F0', fg: '#5B6472', ic: 'shield' },
+  starter: { bg: '#E0F2FE', bd: '#BAE6FD', fg: '#0284C7', ic: 'spark' },
   pro: { bg: '#EAF4FC', bd: '#CFE5F7', fg: '#1B6FB3', ic: 'spark' },
   ultimate: { bg: '#FFF4E2', bd: '#F6E2C2', fg: '#B86E00', ic: 'crown' },
 } as const;
@@ -40,8 +50,13 @@ function WalletScreen(): React.JSX.Element {
   const first = useStore(st => st.user.first);
   const [name, setName] = useState(first);
   const [focus, setFocus] = useState(false);
-  const cap = PLAN_CAP[M.plan];
-  const tier = TIER_LT[M.plan];
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const isStarter = M.rawTier === 'starter' && M.plan === 'free';
+  const cap = isStarter ? 1 : PLAN_CAP[M.plan] ?? PLAN_CAP.free;
+  const tier = isStarter ? TIER_LT.starter : TIER_LT[M.plan] ?? TIER_LT.free;
+  const planName = isStarter ? 'Starter Monthly' : PLAN_N[M.plan] ?? PLAN_N.free;
+  const credits = Number.isFinite(M.credits) ? M.credits : 0;
+  const costsList = live ? LIVE_COSTS : COSTS;
   return (
     <View style={ME.page}>
       <View style={s.name}>
@@ -81,7 +96,7 @@ function WalletScreen(): React.JSX.Element {
           <Svg width={196} height={196} viewBox="0 0 196 196">
             <RingArcs
               r={86}
-              frac={M.credits / cap}
+              frac={cap > 0 ? credits / cap : 0}
               stroke={12}
               color="url(#wlG)"
               track="#EEF2F7"
@@ -105,7 +120,7 @@ function WalletScreen(): React.JSX.Element {
             <View style={s.ringIc}>
               <Icon name="spark" size={34} color="#6C5DD3" />
             </View>
-            <Txt style={s.ringB}>{String(M.credits)}</Txt>
+            <Txt style={s.ringB}>{String(credits)}</Txt>
             <Txt style={s.ringS}>credits available</Txt>
           </View>
         </View>
@@ -114,10 +129,10 @@ function WalletScreen(): React.JSX.Element {
             style={[s.tier, { backgroundColor: tier.bg, borderColor: tier.bd }]}
           >
             <Icon name={tier.ic} size={12} color={tier.fg} />
-            <Txt style={[s.tierT, { color: tier.fg }]}>{PLAN_N[M.plan]}</Txt>
+            <Txt style={[s.tierT, { color: tier.fg }]} numberOfLines={1}>{planName}</Txt>
           </View>
           <Txt style={s.planS}>
-            {M.plan === 'free'
+            {M.plan === 'free' && M.rawTier !== 'starter'
               ? 'No monthly refill · top up any time'
               : 'Refills to ' + cap + ' on ' + fmtShort(addD(today(), 30))}
           </Txt>
@@ -126,10 +141,10 @@ function WalletScreen(): React.JSX.Element {
       <View style={s.costs}>
         <Txt style={ME.h6}>What your credits buy</Txt>
         <View style={s.grid}>
-          {[COSTS.slice(0, 2), COSTS.slice(2)].map((rowItems, r) => (
+          {[costsList.slice(0, 2), costsList.slice(2)].map((rowItems, r) => (
             <View key={r} style={s.gridRow}>
               {rowItems.map(([i, n, c, col]) => {
-                const left = Math.floor(M.credits / c);
+                const left = Math.floor(credits / c);
                 return (
                   <View key={n} style={s.cost}>
                     <View
@@ -141,7 +156,7 @@ function WalletScreen(): React.JSX.Element {
                       <Icon name={i} size={16} color={col} />
                     </View>
                     <Txt style={s.costB}>{n}</Txt>
-                    <Txt style={s.costS}>{`${c} credits · ${
+                    <Txt style={s.costS}>{`${c} ${c === 1 ? 'credit' : 'credits'} · ${
                       left ? '≈ ' + left + ' left' : 'top up needed'
                     }`}</Txt>
                   </View>
@@ -282,13 +297,15 @@ const s = StyleSheet.create({
   },
   plan: { alignItems: 'center', gap: 6, marginTop: 14, alignSelf: 'stretch' },
   tier: {
-    height: 24,
+    minHeight: 24,
+    paddingVertical: 4,
     paddingHorizontal: 10,
     borderRadius: 12,
     borderWidth: 1,
-    gap: 10,
-    alignItems: 'flex-start',
-    overflow: 'visible',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
   },
   tierT: {
     ...font('sans', 800),

@@ -6,12 +6,22 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import Svg from 'react-native-svg';
 import { act } from '../../actions';
 import { Icon, SheetFrame } from '../../components';
+import { PLAN_CAP } from '../../data/plans';
 import { RingArcs } from '../../screens/account/Ring';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { useStore } from '../../store';
 import { font, palettes, Txt } from '../../theme';
 
 function LowCreditsSheet(): React.JSX.Element {
-  const c = useStore(st => st.me.credits);
+  const M = useStore(st => st.me);
+  const c = Number.isFinite(Number(M.credits)) ? Math.max(0, Number(M.credits)) : 0;
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const isDevLive = live;
+  const denom = live
+    ? M.rawTier === 'starter' && M.plan === 'free'
+      ? 1
+      : PLAN_CAP[M.plan] ?? PLAN_CAP.free
+    : 20;
   return (
     <SheetFrame title="Not enough credits" testID="sheet.lowCredits">
       <View style={s.top}>
@@ -19,7 +29,7 @@ function LowCreditsSheet(): React.JSX.Element {
           <Svg width={64} height={64} viewBox="0 0 76 76">
             <RingArcs
               r={32}
-              frac={c / 20}
+              frac={denom > 0 ? c / denom : 0}
               stroke={6}
               color="#F5A01F"
               track="#FFF1DC"
@@ -30,11 +40,21 @@ function LowCreditsSheet(): React.JSX.Element {
           </View>
         </View>
         <Txt style={s.p}>
-          {'A Mains evaluation uses '}
-          <Txt style={s.b}>20 credits</Txt>
-          {'. You have '}
-          <Txt style={s.b}>{String(c)}</Txt>
-          {'. Top up once, or get 100 credits every month with UPSC Pro.'}
+          {live ? (
+            <>
+              {'You have '}
+              <Txt style={s.b}>{`${c} credits`}</Txt>
+              {' left, which is not enough for this AI action. Top up once, or get 100 credits every month with UPSC Pro.'}
+            </>
+          ) : (
+            <>
+              {'A Mains evaluation uses '}
+              <Txt style={s.b}>20 credits</Txt>
+              {'. You have '}
+              <Txt style={s.b}>{String(c)}</Txt>
+              {'. Top up once, or get 100 credits every month with UPSC Pro.'}
+            </>
+          )}
         </Txt>
       </View>
       <Pressable
@@ -43,7 +63,9 @@ function LowCreditsSheet(): React.JSX.Element {
         testID="sheet.lowCredits.plans"
       >
         <Icon name="spark" size={16} color="#fff" />
-        <Txt style={s.payT}>See plans · from ₹399/month</Txt>
+        <Txt style={s.payT}>
+          {`See plans · ${isDevLive ? 'from ₹10' : 'from ₹399/month'}`}
+        </Txt>
       </Pressable>
       <Pressable
         style={s.wide}
@@ -51,15 +73,19 @@ function LowCreditsSheet(): React.JSX.Element {
         testID="sheet.lowCredits.topup"
       >
         <Icon name="plus" size={16} color="#14161C" />
-        <Txt style={s.wideT}>Buy a credit pack · from ₹99</Txt>
+        <Txt style={s.wideT}>
+          {`Buy a credit pack · ${isDevLive ? 'from ₹10' : 'from ₹99'}`}
+        </Txt>
       </Pressable>
-      <Pressable
-        style={s.lnk}
-        onPress={() => act('mForce')}
-        testID="sheet.lowCredits.force"
-      >
-        <Txt style={s.lnkT}>Run a demo evaluation anyway</Txt>
-      </Pressable>
+      {!isLiveSession() || isDemoHarnessMode() ? (
+        <Pressable
+          style={s.lnk}
+          onPress={() => act('mForce')}
+          testID="sheet.lowCredits.force"
+        >
+          <Txt style={s.lnkT}>Run a demo evaluation anyway</Txt>
+        </Pressable>
+      ) : null}
     </SheetFrame>
   );
 }

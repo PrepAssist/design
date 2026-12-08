@@ -12,13 +12,18 @@
 //   .n2-thumbs row gap 8, margin-bottom 10; 54 boxes radius 12 #E3F4EA, image 20 #2F8A4A
 //   .n2-hint   margin-top 20, gap 8, 12 / 18 #7A8494, refresh 15 #1FA463 (margin-top 1)
 //   .n2-save   #14161C (disabled #C9CED6 white), 50 high radius 15, 14px 700
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { act } from '../../actions';
 import { Circ, Icon, SheetGrab } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { SheetProps } from '../../navigation/routes';
 import { foldKey, nnSubjects } from '../../screens/library/tracker/nt';
+import { consumeNoteNewShareIntent, ntGenerateTopicNote } from '../../screens/library/tracker/ntActions';
+import { ProcBox } from '../../screens/practice/parts/Proc';
+import { Spin } from '../../screens/practice/parts/Spin';
+import { CREDIT_COSTS } from '../../services/credits';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { setS, useStore } from '../../store';
 import type { NnDraft } from '../../store/slices/library';
 import { font, useInsets, Txt } from '../../theme';
@@ -28,33 +33,99 @@ import { N2In, N2Lab } from './trackerParts';
 /** window.ntField (L10565): S.nn[f] = v without re-rendering the sheet in the HTML; the Save button follows the title. */
 const field = (f: 't' | 'b' | 'g', v: string): void => setS(st => (st.nn ? { nn: { ...st.nn, [f]: v } } : {}));
 
-function Zone({ N }: { N: NnDraft }): React.JSX.Element | null {
-  if (N.mode === 'cam') {
+function BusyProgress({ N, fallbackTitle }: { N: NnDraft; fallbackTitle: string }): React.JSX.Element | null {
+  if (!N.busy) return null;
+  const pct = Math.max(6, Math.min(100, N.prog ?? 25));
+  const doneCount = pct >= 85 ? 3 : pct >= 30 ? 2 : pct >= 10 ? 1 : 0;
+  return (
+    <View style={z.procWrap} testID="noteNew.progress">
+      <ProcBox
+        title={N.status || fallbackTitle}
+        steps={['Reading source', 'Extracting & structuring', 'Preparing editable note']}
+        done={doneCount}
+      />
+      <View style={z.progTrack}>
+        <View style={[z.progFill, { width: `${pct}%` }]} />
+      </View>
+    </View>
+  );
+}
+
+function Zone({
+  N,
+  aiTopic,
+  onChangeTopic,
+}: {
+  N: NnDraft;
+  aiTopic: string;
+  onChangeTopic: (v: string) => void;
+}): React.JSX.Element | null {
+  const live = isLiveSession() && !isDemoHarnessMode();
+  if (N.mode === 'cam' || N.mode === 'img') {
+    const isGallery = N.mode === 'img';
     if (N.b && !N.busy) {
       return (
-        <Pressable style={z.file} onPress={() => act('ntCap')} testID="noteNew.retake">
+        <Pressable
+          style={z.file}
+          disabled={N.busy}
+          onPress={() => act('ntCap', isGallery ? 'gallery' : undefined)}
+          testID={isGallery ? 'noteNew.repickImage' : 'noteNew.retake'}
+        >
           <View style={[z.fileI, z.capI]}>
-            <Icon name="camera" size={18} color="#2F8A4A" />
+            <Icon name={isGallery ? 'image' : 'camera'} size={18} color="#2F8A4A" />
           </View>
           <View style={z.fileD}>
             <Txt style={z.fileB} numberOfLines={1}>
-              Page captured
+              {isGallery ? 'Image extracted' : 'Page captured'}
             </Txt>
-            <Txt style={z.fileSmall}>Text extracted below · tap to retake</Txt>
+            <Txt style={z.fileSmall}>
+              {isGallery ? 'Text extracted below · tap to pick another' : 'Text extracted below · tap to retake'}
+            </Txt>
           </View>
         </Pressable>
       );
     }
     return (
-      <Pressable style={z.zone} onPress={() => act('ntCap')} testID="noteNew.capture">
-        <Icon name="camera" size={26} color="#2F8A4A" style={z.zoneIc} />
-        <Txt style={z.zoneB}>{N.busy ? 'Reading your page…' : 'Take a photo of your notes'}</Txt>
-        <Txt style={z.zoneSmall}>{N.busy ? 'Extracting handwriting and print' : 'Handwritten or printed — we turn it into editable text'}</Txt>
-      </Pressable>
+      <>
+        <Pressable
+          style={z.zone}
+          disabled={N.busy}
+          onPress={() => act('ntCap', isGallery ? 'gallery' : undefined)}
+          testID={isGallery ? 'noteNew.gallery' : 'noteNew.capture'}
+        >
+          <Icon name={isGallery ? 'image' : 'camera'} size={26} color="#2F8A4A" style={z.zoneIc} />
+          <Txt style={z.zoneB}>
+            {N.busy
+              ? N.prog
+                ? `Reading your ${isGallery ? 'image' : 'page'}… ${N.prog}%`
+                : `Reading your ${isGallery ? 'image' : 'page'}…`
+              : isGallery
+                ? 'Choose an image from Gallery'
+                : 'Take a photo of your notes'}
+          </Txt>
+          <Txt style={z.zoneSmall}>
+            {N.busy
+              ? N.status || 'Extracting handwriting and print'
+              : N.file
+                ? `Shared image ready (${N.file}) · tap to extract`
+                : isGallery
+                  ? 'Photos or screenshots — we turn them into editable text'
+                  : 'Handwritten or printed — we turn it into editable text'}
+          </Txt>
+        </Pressable>
+        <BusyProgress N={N} fallbackTitle={isGallery ? 'Reading your image…' : 'Reading your page…'} />
+      </>
     );
   }
   if (N.mode === 'pdf') {
-    if (N.file) {
+    if (N.file && !N.busy) {
+      const pageMeta = N.pages
+        ? `${N.pages} page${N.pages === 1 ? '' : 's'} · text extracted`
+        : isDemoHarnessMode()
+          ? '12 pages · text extracted'
+          : N.b
+            ? 'Text extracted'
+            : 'Shared file ready · tap Extract below';
       return (
         <>
           <View style={z.file}>
@@ -65,14 +136,20 @@ function Zone({ N }: { N: NnDraft }): React.JSX.Element | null {
               <Txt style={z.fileB} numberOfLines={1}>
                 {N.file}
               </Txt>
-              <Txt style={z.fileSmall}>12 pages · text extracted</Txt>
+              <Txt style={z.fileSmall}>{pageMeta}</Txt>
             </View>
-            <Pressable style={z.x} onPress={() => act('ntFileX')} accessibilityLabel="Remove" testID="noteNew.fileX">
+            <Pressable style={z.x} disabled={N.busy} onPress={() => act('ntFileX')} accessibilityLabel="Remove" testID="noteNew.fileX">
               <Icon name="close" size={15} color="#8A93A0" />
             </Pressable>
           </View>
+          {!N.b && live ? (
+            <Pressable style={z.actionBtn} onPress={() => act('ntPick')} testID="noteNew.extractStaged">
+              <Icon name="spark" size={15} color="#FFFFFF" />
+              <Txt style={z.actionBtnTx}>{`Extract Notes (${CREDIT_COSTS.pdfNote} credits)`}</Txt>
+            </Pressable>
+          ) : null}
           <View style={z.linkRow}>
-            <Pressable style={z.link} onPress={() => act('nsSplit')} testID="noteNew.split">
+            <Pressable style={z.link} disabled={N.busy} onPress={() => act('nsSplit')} testID="noteNew.split">
               <Icon name="scissors" size={14} color="#C46A00" />
               <Txt style={z.linkTx}>Big book? Split it into chapters first</Txt>
             </Pressable>
@@ -81,11 +158,49 @@ function Zone({ N }: { N: NnDraft }): React.JSX.Element | null {
       );
     }
     return (
-      <Pressable style={z.zone} onPress={() => act('ntPick')} testID="noteNew.pick">
-        <Icon name="file" size={26} color="#2F8A4A" style={z.zoneIc} />
-        <Txt style={z.zoneB}>{N.busy ? 'Extracting text…' : 'Choose a PDF or Word file'}</Txt>
-        <Txt style={z.zoneSmall}>{N.busy ? 'This takes a few seconds' : 'Up to 100 MB · text is matched to your notes'}</Txt>
-      </Pressable>
+      <>
+        <Pressable style={z.zone} disabled={N.busy} onPress={() => act('ntPick')} testID="noteNew.pick">
+          <Icon name="file" size={26} color="#2F8A4A" style={z.zoneIc} />
+          <Txt style={z.zoneB}>{N.busy ? (N.prog ? `Extracting text… ${N.prog}%` : 'Extracting text…') : 'Choose a PDF or Word file'}</Txt>
+          <Txt style={z.zoneSmall}>{N.busy ? N.status || 'This takes a few seconds' : 'Up to 32 MB · text is matched to your notes'}</Txt>
+        </Pressable>
+        <BusyProgress N={N} fallbackTitle="Extracting document…" />
+      </>
+    );
+  }
+  if (N.mode === 'ai') {
+    return (
+      <View style={z.modeBlock} testID="noteNew.aiZone">
+        <N2Lab
+          label="UPSC Topic"
+          em={<Txt style={z.em}>{live ? `${CREDIT_COSTS.aiNoteGen} credits` : 'AI Topic Generator'}</Txt>}
+        />
+        <N2In
+          placeholder="e.g. Cooperative Federalism, Monetary Policy…"
+          value={aiTopic}
+          onChangeText={onChangeTopic}
+          editable={!N.busy}
+          testID="noteNew.topic"
+        />
+        <Pressable
+          style={[z.actionBtn, N.busy && z.actionBtnBusy]}
+          disabled={N.busy}
+          onPress={() => {
+            ntGenerateTopicNote(aiTopic || N.t);
+          }}
+          testID="noteNew.generate"
+        >
+          {N.busy ? <Spin /> : <Icon name="spark" size={16} color="#FFFFFF" />}
+          <Txt style={z.actionBtnTx}>
+            {N.busy
+              ? N.prog
+                ? `Generating… ${N.prog}%`
+                : 'Generating notes…'
+              : `Generate Notes (${CREDIT_COSTS.aiNoteGen} credits)`}
+          </Txt>
+        </Pressable>
+        <BusyProgress N={N} fallbackTitle="Generating study notes…" />
+      </View>
     );
   }
   return null;
@@ -96,14 +211,23 @@ function NoteNewSheet(_: SheetProps): React.JSX.Element | null {
   const N = useStore(st => st.nn);
   const FOLDERS = useStore(st => st.FOLDERS);
   const optional = useStore(st => st.optional);
+  const [aiTopic, setAiTopic] = useState('');
+
+  useEffect(() => {
+    consumeNoteNewShareIntent();
+  }, []);
+
   if (!N) return null;
   const F = foldKey(N.k, { FOLDERS });
   const modes: [string, IconName, string][] = [
     ['type', 'pen', 'Type'],
     ['cam', 'camera', 'Camera'],
+    ['img', 'image', 'Image'],
     ['pdf', 'file', 'PDF / Doc'],
+    ['ai', 'spark', 'AI Topic'],
   ];
   const can = !!N.t.trim();
+  const showContentField = N.mode === 'type' || Boolean(N.b);
   return (
     <>
       <SheetGrab />
@@ -115,17 +239,17 @@ function NoteNewSheet(_: SheetProps): React.JSX.Element | null {
           <Circ icon="close" label="Close" onPress={() => act('closeSheet')} />
         </View>
         <ScrollView style={us.shb} contentContainerStyle={us.shbC} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} testID="noteNew.body">
-          <View style={z.mode}>
+          <ScrollView horizontal style={z.modeScroll} contentContainerStyle={z.mode} showsHorizontalScrollIndicator={false}>
             {modes.map(([m, ic, l]) => {
               const on = N.mode === m;
               return (
-                <Pressable key={m} style={[z.modeB, on && z.modeBOn]} onPress={() => act('ntMode', m)} testID={`noteNew.mode.${m}`}>
+                <Pressable key={m} style={[z.modeB, on && z.modeBOn]} disabled={N.busy} onPress={() => act('ntMode', m)} testID={`noteNew.mode.${m}`}>
                   <Icon name={ic} size={16} color={on ? '#FFFFFF' : '#5B6472'} />
                   <Txt style={[z.modeTx, on && z.modeTxOn]}>{l}</Txt>
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
           <N2Lab
             label="Subject *"
             em={
@@ -139,17 +263,17 @@ function NoteNewSheet(_: SheetProps): React.JSX.Element | null {
             {nnSubjects({ FOLDERS, optional }).map(([n, c, k]) => {
               const on = N.k === k;
               return (
-                <Pressable key={k} style={[z.subjB, on && { backgroundColor: c, boxShadow: 'none' }]} onPress={() => act('ntSubj', k)} testID={`noteNew.subj.${k}`}>
+                <Pressable key={k} style={[z.subjB, on && { backgroundColor: c, boxShadow: 'none' }]} disabled={N.busy} onPress={() => act('ntSubj', k)} testID={`noteNew.subj.${k}`}>
                   <View style={[z.subjI, { backgroundColor: on ? '#FFFFFF' : c }]} />
                   <Txt style={[z.subjTx, on && z.subjTxOn]}>{n}</Txt>
                 </Pressable>
               );
             })}
           </ScrollView>
-          <Zone N={N} />
+          <Zone N={N} aiTopic={aiTopic} onChangeTopic={setAiTopic} />
           <N2Lab label="Title *" />
           <N2In placeholder="Note title…" value={N.t} onChangeText={v => field('t', v)} testID="noteNew.title" />
-          {N.mode === 'type' || N.b ? (
+          {showContentField ? (
             <>
               <N2Lab label="Content" em={N.mode !== 'type' ? <Txt style={z.em}>Extracted — edit freely</Txt> : undefined} />
               <N2In multiline placeholder="Write your notes here…" value={N.b} onChangeText={v => field('b', v)} testID="noteNew.content" />
@@ -157,37 +281,13 @@ function NoteNewSheet(_: SheetProps): React.JSX.Element | null {
           ) : null}
           <N2Lab label="Tags" em={<Txt style={z.em}>Comma separated</Txt>} />
           <N2In placeholder="e.g. federalism, article 370" value={N.g} onChangeText={v => field('g', v)} testID="noteNew.tags" />
-          {N.mode === 'type' ? (
-            <>
-              <N2Lab label="Attach image" />
-              {N.img ? (
-                <View style={z.thumbs}>
-                  {Array.from({ length: N.img }, (_, i) => (
-                    <View key={i} style={z.thumb}>
-                      <Icon name="image" size={20} color="#2F8A4A" />
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-              <View style={z.att}>
-                <Pressable style={z.attB} onPress={() => act('ntImg')} testID="noteNew.gallery">
-                  <Icon name="image" size={17} color="#2F8A4A" />
-                  <Txt style={z.attTx}>Gallery</Txt>
-                </Pressable>
-                <Pressable style={z.attB} onPress={() => act('ntImg')} testID="noteNew.camera">
-                  <Icon name="camera" size={17} color="#2F8A4A" />
-                  <Txt style={z.attTx}>Camera</Txt>
-                </Pressable>
-              </View>
-            </>
-          ) : null}
           <View style={z.hint}>
             <Icon name="refresh" size={15} color="#1FA463" style={z.hintIc} />
             <Txt style={z.hintTx}>We’ll keep this note up to date — matching material from your uploads and current affairs will appear as updates.</Txt>
           </View>
         </ScrollView>
         <View style={[us.shf, { paddingBottom: sab + 14 }]}>
-          <Pressable style={[us.b1, z.save, !can && z.saveOff]} disabled={!can} onPress={() => act('ntSave')} testID="noteNew.save">
+          <Pressable style={[us.b1, z.save, (!can || N.busy) && z.saveOff]} disabled={!can || N.busy} onPress={() => act('ntSave')} testID="noteNew.save">
             <Txt style={us.b1Tx}>Save Note</Txt>
           </Pressable>
         </View>
@@ -197,7 +297,8 @@ function NoteNewSheet(_: SheetProps): React.JSX.Element | null {
 }
 
 const z = StyleSheet.create({
-  mode: { flexDirection: 'row', gap: 8 },
+  modeScroll: { flexGrow: 0, marginHorizontal: -20 },
+  mode: { flexDirection: 'row', gap: 8, paddingHorizontal: 20 },
   modeB: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 38, paddingHorizontal: 15, borderRadius: 999, backgroundColor: '#FFFFFF', boxShadow: 'inset 0px 0px 0px 1px #E1E5EC' },
   modeBOn: { backgroundColor: '#14161C', boxShadow: 'none' },
   modeTx: { ...font('sans', 600), fontSize: 13.5, lineHeight: 19.575, color: '#5B6472', textAlign: 'center' },
@@ -214,6 +315,34 @@ const z = StyleSheet.create({
   zoneIc: { marginBottom: 4 },
   zoneB: { ...font('sans', 700), fontSize: 14.5, lineHeight: 21.025, color: '#14161C', textAlign: 'center' },
   zoneSmall: { fontSize: 12, lineHeight: 17.4, color: '#7A8494', textAlign: 'center' },
+  modeBlock: { marginTop: 4 },
+  actionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    marginTop: 10,
+    borderRadius: 13,
+    backgroundColor: '#2F8A4A',
+  },
+  actionBtnBusy: { opacity: 0.75 },
+  actionBtnTx: { ...font('sans', 700), fontSize: 13.5, color: '#FFFFFF' },
+  galleryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    marginTop: 10,
+    borderRadius: 13,
+    backgroundColor: '#FFFFFF',
+    boxShadow: 'inset 0px 0px 0px 1px #D5E8DC',
+  },
+  galleryBtnTx: { ...font('sans', 700), fontSize: 13.5, color: '#2F8A4A' },
+  procWrap: { marginTop: 12 },
+  progTrack: { height: 5, borderRadius: 3, backgroundColor: '#DDF3E6', marginTop: 8, overflow: 'hidden' },
+  progFill: { height: '100%', borderRadius: 3, backgroundColor: '#1FA463' },
   file: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 20, padding: 12, borderRadius: 14, backgroundColor: '#FFFFFF', boxShadow: 'inset 0px 0px 0px 1px #E1E5EC' },
   fileI: { width: 40, height: 40, borderRadius: 10, backgroundColor: '#FDECEC', alignItems: 'center', justifyContent: 'center' },
   capI: { backgroundColor: '#E3F4EA' },

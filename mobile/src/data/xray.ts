@@ -582,6 +582,7 @@ export const X4SUB: readonly (readonly string[])[] = [
   ['eco', 'Economy'],
   ['geo', 'Geography'],
   ['env', 'Environment'],
+  ['snt', 'Science'],
 ];
 
 // Source: PrepAssist.html L9728 (TABS)

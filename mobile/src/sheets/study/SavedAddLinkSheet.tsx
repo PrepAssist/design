@@ -5,16 +5,23 @@
 //            placeholder rgb(117,117,117). :focus border #C0392B + box-shadow 0 0 0 3px #FDECEC
 //   .by-pay  row centred, gap 8, 52 high, margin-top 14, radius 16, linear-gradient(90deg, #1B8AD3, #3B5BCC),
 //            box-shadow 0 14px 24px -14px rgba(27,138,211,.9); Inter 700 15.5px / 22.475px #fff; ic 16px
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, TextInput } from 'react-native';
+import Clipboard from '@react-native-clipboard/clipboard';
+import React, { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { act } from '../../actions';
 import { Icon, SheetFrame } from '../../components';
+import { toast } from '../../navigation/nav';
 import type { SheetProps } from '../../navigation/routes';
+import { getPendingSharePayload } from '../../services/shareIntent';
 import { setS, useStore } from '../../store';
 import { font, fontPx, palettes, Txt } from '../../theme';
 
 const styles = StyleSheet.create({
-  lab: { ...font('sans', 700), fontSize: 12.5, lineHeight: 18.125, color: '#3A404B', marginTop: 18, marginBottom: 8 },
+  labRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 8 },
+  lab: { ...font('sans', 700), fontSize: 12.5, lineHeight: 18.125, color: '#3A404B' },
+  labStandalone: { marginTop: 18, marginBottom: 8 },
+  pasteBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 26, borderRadius: 8, backgroundColor: '#EAF4FC' },
+  pasteT: { ...font('sans', 700), fontSize: 11.5, lineHeight: 16, color: '#1B8AD3' },
   in: {
     height: 50,
     marginTop: 8,
@@ -66,11 +73,43 @@ function In({ value, field, placeholder, url, testID }: { value: string; field: 
 function SavedAddLinkSheet(_props: SheetProps): React.JSX.Element {
   const url = useStore(s => s.svUrl);
   const t = useStore(s => s.svT);
+
+  const appliedPendingRef = React.useRef(false);
+  useEffect(() => {
+    if (appliedPendingRef.current || url) return;
+    const pending = getPendingSharePayload();
+    const sharedUrl = pending?.url?.trim();
+    if (sharedUrl && /^https?:\/\//i.test(sharedUrl)) {
+      appliedPendingRef.current = true;
+      setS({ svUrl: sharedUrl });
+    }
+  }, [url]);
+
+  const handlePaste = (): void => {
+    Clipboard.getString()
+      .then(text => {
+        const cleaned = (text || '').trim();
+        if (!cleaned) {
+          toast('Clipboard is empty', 'x');
+          return;
+        }
+        setS({ svUrl: cleaned });
+        toast('Pasted from clipboard', 'check');
+      })
+      .catch(() => toast('Could not read clipboard', 'x'));
+  };
+
   return (
     <SheetFrame title="Save a link" testID="sheet.savedAddLink">
-      <Txt style={styles.lab}>Paste a URL</Txt>
+      <View style={styles.labRow}>
+        <Txt style={styles.lab}>Paste a URL</Txt>
+        <Pressable style={styles.pasteBtn} onPress={handlePaste} accessibilityRole="button" testID="sheet.savedAddLink.paste">
+          <Icon name="doc" size={13} color="#1B8AD3" />
+          <Txt style={styles.pasteT}>Paste</Txt>
+        </Pressable>
+      </View>
       <In value={url} field="svUrl" placeholder="https://…" url testID="sheet.savedAddLink.url" />
-      <Txt style={styles.lab}>Title (optional)</Txt>
+      <Txt style={[styles.lab, styles.labStandalone]}>Title (optional)</Txt>
       <In value={t} field="svT" placeholder="We’ll use the page title" testID="sheet.savedAddLink.title" />
       <Pressable style={styles.pay} onPress={() => act('svSave')} accessibilityRole="button" testID="sheet.savedAddLink.save">
         <Icon name="bookmark" size={16} color="#FFFFFF" />

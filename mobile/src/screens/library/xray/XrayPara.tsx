@@ -15,7 +15,7 @@
 //            .cur #14161C / #FFE27A; margin-right 4px; vertical-align 3px; lens "term": opacity .2
 //   span.x4-t EB Garamond 600, #0B7FA6, padding 0 1px, border-bottom 1px dotted #0B7FA6 under the inline box;
 //            lens "ins": inherits colour and weight, border transparent
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { TextLayoutEvent, TextStyle } from 'react-native';
 import Svg, { Line } from 'react-native-svg';
@@ -23,6 +23,7 @@ import { act } from '../../../actions';
 import { parseXray } from '../../../components/richTextCore';
 import type { InlineNode } from '../../../components/richTextCore';
 import { font, Txt } from '../../../theme';
+import { injectDefaultDictionaryTerms } from './x4';
 
 const SIZES: readonly [number, number][] = [
   [17.5, 30.625],
@@ -34,6 +35,7 @@ const CONTENT = 23 / 17.5;
 
 export interface XrayParaProps {
   para: string;
+  paraIndex?: number;
   scanId: string;
   seen: Record<string, number>;
   cur: number;
@@ -41,6 +43,7 @@ export interface XrayParaProps {
   fs: number;
   /** y of each insight's first line, relative to the paragraph, reported after layout */
   onInsightLines?: (tops: Record<number, number>) => void;
+  onParaInsightLines?: (paraIndex: number, tops: Record<number, number>) => void;
 }
 
 interface Seg {
@@ -91,13 +94,16 @@ function model(nodes: readonly InlineNode[]): { segs: Seg[]; pins: number[]; len
   return { segs, pins, len: at };
 }
 
-export function XrayPara({ para, scanId, seen, cur, lens, fs, onInsightLines }: XrayParaProps): React.JSX.Element {
+export const XrayPara = memo(function XrayPara({ para, paraIndex, scanId, seen, cur, lens, fs, onInsightLines, onParaInsightLines }: XrayParaProps): React.JSX.Element {
+  const trimmedPara = (para || '').trim();
+  const isHeading = /^#{1,6}\s+/.test(trimmedPara);
+  const cleanPara = (isHeading ? trimmedPara.replace(/^#{1,6}\s+/, '') : trimmedPara).replace(/\*\*([^*]+)\*\*/g, '$1');
   const children = useMemo((): InlineNode[] => {
-    const doc = parseXray(para);
+    const doc = parseXray(injectDefaultDictionaryTerms(cleanPara));
     return doc.length && doc[0].type === 'p' ? doc[0].children : [];
-  }, [para]);
+  }, [cleanPara]);
   const m = useMemo(() => model(children), [children]);
-  const [size, lh] = SIZES[fs] ?? SIZES[0];
+  const [size, lh] = isHeading ? [20, 28] : (SIZES[fs] ?? SIZES[0]);
   const content = size * CONTENT;
   const half = (lh - content) / 2;
 
@@ -125,7 +131,7 @@ export function XrayPara({ para, scanId, seen, cur, lens, fs, onInsightLines }: 
       setWidths({});
       setLines(out);
     }
-    if (onInsightLines) {
+    if (onInsightLines || (onParaInsightLines && paraIndex !== undefined)) {
       const tops: Record<number, number> = {};
       for (const s of m.segs) {
         if (s.kind !== 'ins') continue;
@@ -133,7 +139,10 @@ export function XrayPara({ para, scanId, seen, cur, lens, fs, onInsightLines }: 
         const ln = out.find(l => o < l.end) ?? out[out.length - 1];
         if (ln) tops[s.n] = ln.y;
       }
-      onInsightLines(tops);
+      onInsightLines?.(tops);
+      if (onParaInsightLines && paraIndex !== undefined) {
+        onParaInsightLines(paraIndex, tops);
+      }
     }
   };
 
@@ -228,7 +237,7 @@ export function XrayPara({ para, scanId, seen, cur, lens, fs, onInsightLines }: 
     return go(nodes, path);
   };
 
-  const textStyle = [styles.text, { fontSize: size, lineHeight: lh }];
+  const textStyle = [styles.text, isHeading && styles.headingText, { fontSize: size, lineHeight: lh }];
 
   // ---- drawn decorations ----
   const bands: React.ReactNode[] = [];
@@ -281,11 +290,12 @@ export function XrayPara({ para, scanId, seen, cur, lens, fs, onInsightLines }: 
         : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   p: { marginTop: 18 },
   text: { ...font('book', 400), color: '#2A2722' },
+  headingText: { ...font('book', 600), color: '#14161C' },
   band: { position: 'absolute', borderRadius: 2 },
   dots: { position: 'absolute', height: 1 },
   measure: { position: 'absolute', left: 0, top: 0, opacity: 0, width: 2000 },

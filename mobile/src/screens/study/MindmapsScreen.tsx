@@ -15,6 +15,8 @@ import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { act } from '../../actions';
 import { Icon } from '../../components';
 import type { ViewDef } from '../../navigation/routes';
+import { CREDIT_COSTS } from '../../services/credits';
+import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { setS, useStore } from '../../store';
 import { font, fontPx, Txt } from '../../theme';
 import { mmCardSpoke } from './maps/mapsLogic';
@@ -67,6 +69,9 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   b: { ...font('sans', 700), fontSize: 14.5, lineHeight: 21.025 },
   small: { fontSize: 12.5, lineHeight: 22.475, color: '#7A8494' },
+  empty: { padding: 20, borderRadius: 18, backgroundColor: '#FFFFFF', boxShadow: '0px 0px 0px 1px #E6EBF1', alignItems: 'center', gap: 6 },
+  emptyT: { ...font('sans', 600), fontSize: 14, lineHeight: 20, color: '#14161C', textAlign: 'center' },
+  emptySub: { fontSize: 12.5, lineHeight: 18, color: '#7A8494', textAlign: 'center' },
 });
 
 const TRY = ['Inflation impacts', 'Federalism', 'Climate finance', 'Judicial activism'];
@@ -94,6 +99,7 @@ function MindmapsScreen(): React.JSX.Element {
   const maps = useStore(s => s.maps);
   const mmIn = useStore(s => s.mmIn);
   const busy = useStore(s => s.mmBusy);
+  const live = isLiveSession() && !isDemoHarnessMode();
   // a freshly rendered page has an empty input and an empty #mmBusy
   useEffect(() => {
     setS({ mmIn: '', mmBusy: null });
@@ -107,7 +113,7 @@ function MindmapsScreen(): React.JSX.Element {
         sub="Type any concept and get a structured visual map you can study and quiz from."
         stats={[
           { v: maps.length, l: 'maps saved' },
-          { v: '3', l: 'credits / map' },
+          { v: live ? String(CREDIT_COSTS.mindmap) : '3', l: 'credits / map' },
         ]}
       />
       <View style={styles.in}>
@@ -138,16 +144,23 @@ function MindmapsScreen(): React.JSX.Element {
         <Txt style={styles.muS}>Saved maps</Txt>
       </View>
       <View style={styles.list}>
-        {maps.map((m, i) => (
-          <Pressable key={`${m.id}.${i}`} style={styles.card} onPress={() => act('mmOpen', String(i))} testID={`mindmaps.card.${i}`}>
-            <Thumb n={m.n} />
-            <View style={styles.body}>
-              <Txt style={styles.b}>{m.t}</Txt>
-              <Txt style={styles.small}>{`${m.n} branches · ${m.d}`}</Txt>
-            </View>
-            <Icon name="chev" size={16} color="#AEB7C3" />
-          </Pressable>
-        ))}
+        {live && maps.length === 0 && busy === null ? (
+          <View style={styles.empty} testID="mindmaps.empty">
+            <Txt style={styles.emptyT}>No saved mindmaps yet</Txt>
+            <Txt style={styles.emptySub}>Enter any UPSC concept above or pick a starter chip to build a visual map.</Txt>
+          </View>
+        ) : (
+          maps.map((m, i) => (
+            <Pressable key={`${m.id}.${i}`} style={styles.card} onPress={() => act('mmOpen', String(i))} testID={`mindmaps.card.${i}`}>
+              <Thumb n={m.n} />
+              <View style={styles.body}>
+                <Txt style={styles.b}>{m.t}</Txt>
+                <Txt style={styles.small}>{`${m.n} branches · ${m.d}`}</Txt>
+              </View>
+              <Icon name="chev" size={16} color="#AEB7C3" />
+            </Pressable>
+          ))
+        )}
       </View>
     </View>
   );
