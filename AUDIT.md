@@ -61,5 +61,6 @@
 
 - **Android Console / Signing**: Release upload keystore, SHA-1 / SHA-256 fingerprints (debug, release, Play App Signing) in Firebase Console, Play Integrity API enablement.
 - **iOS Console / Signing**: APNs key in Firebase Console, Apple Developer provisioning profiles & Sign in with Apple capability.
+- **iOS Entitlements & Plist (Verified)**: `PrepAssist.entitlements` updated `aps-environment` to `production` and has `com.apple.developer.applesignin`; `Info.plist` has `UIBackgroundModes` (`remote-notification`) and `CFBundleURLSchemes` (`com.googleusercontent.apps.848376794933-mi9qaheeafnn35c1rcb8dbl91fatcha1`, matching `GoogleService-Info.plist` `REVERSED_CLIENT_ID`); `PRODUCT_BUNDLE_IDENTIFIER` is `com.prepassist.mobile`.
 - **SMS Region Policy**: Firebase Auth SMS region allowlist / billing for India (`+91`).
 - **Payments Policy (CRITICAL)**: Digital credits/subscriptions must use Google Play Billing / Apple IAP; Razorpay for digital goods risks store rejection. Confirm per-platform payment gating before submission.
