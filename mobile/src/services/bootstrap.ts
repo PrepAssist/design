@@ -1,7 +1,19 @@
 import { AppState } from 'react-native';
+
+type InteractionManagerLike = {
+  runAfterInteractions?: (task: () => void) => { cancel?: () => void };
+};
+
+function getInteractionManager(): InteractionManagerLike | undefined {
+  try {
+    return (require('react-native') as { InteractionManager?: InteractionManagerLike }).InteractionManager;
+  } catch {
+    return undefined;
+  }
+}
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, setDoc, where } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { hasNativeModule } from './nativeAvailability';
 import safeStorage from './safeStorage';
@@ -47,7 +59,15 @@ import {
   saveTestSeriesSummaryStats,
   type TestSeriesItem,
 } from './quiz';
-import { clearLivePracticeProgress, setLivePqbProgress, setLivePracticeProgress } from './quizHelpers';
+import {
+  clearActiveQuizQuestions,
+  clearLivePqbProgress,
+  clearLivePracticeProgress,
+  clearMainsPageFiles,
+  setLivePqbProgress,
+  setLivePracticeProgress,
+  setTqPickedFile,
+} from './quizHelpers';
 import { fetchNotesSystem, type AdminNoteItem } from './notes-system';
 import { fetchFlashcards, mapFlashcardsToDeck } from './flashcards';
 import {
@@ -103,14 +123,11 @@ let liveStreakDaysCache: number | null = null;
 let liveStreakLastDateCache: string | null = null;
 let liveQuizzesCache: QuizAttemptRecord[] = [];
 let liveMainsQuestionsCache: AnswerbankItem[] = [];
+let lastSavedProfileJson = '';
 const liveHydrationListeners = new Set<() => void>();
 const caFetchInFlight = new Set<string>();
 
 const EXTRA_FOLDER_COLORS = ['#6C5DD3', '#0A97B8', '#0E9A8A', '#E8890C', '#3E9A55', '#D6408B'] as const;
-
-const CONCEPT_BY_SLUG = new Map<string, string>(
-  UPSC_SYLLABUS_CONCEPTS.map(c => [normalizeKeyword(c.keyword), c.keyword]),
-);
 
 const CONCEPT_CATEGORY_TO_SUBJ: Record<string, string> = {
   Polity: 'polity',
@@ -130,17 +147,55 @@ const SYLLABUS_SUBJECT_KEYS = ['polity', 'history', 'geo', 'eco', 'env', 'ir', '
 
 export type { LiveReelMeta };
 
-let cachedSylStatsKey: Record<string, number> | null = null;
-let cachedSylTotalsKey: Record<string, number> | undefined;
-let cachedSylStatsVal: { overallPct: number; bySubject: Record<string, number> } | null = null;
+interface IndexedConcept {
+  keyword: string;
+  slug: string;
+  subjKey: string;
+}
+
+let cachedConceptBySlug: Map<string, string> | null = null;
+let cachedIndexedSyllabusConcepts: readonly IndexedConcept[] | null = null;
+
+function ensureSyllabusIndexes(): {
+  conceptBySlug: Map<string, string>;
+  indexedConcepts: readonly IndexedConcept[];
+} {
+  if (cachedConceptBySlug && cachedIndexedSyllabusConcepts) {
+    return {
+      conceptBySlug: cachedConceptBySlug,
+      indexedConcepts: cachedIndexedSyllabusConcepts,
+    };
+  }
+  const bySlug = new Map<string, string>();
+  const indexed: IndexedConcept[] = [];
+  for (let i = 0; i < UPSC_SYLLABUS_CONCEPTS.length; i++) {
+    const c = UPSC_SYLLABUS_CONCEPTS[i];
+    const slug = normalizeKeyword(c.keyword);
+    bySlug.set(slug, c.keyword);
+    indexed.push({
+      keyword: c.keyword,
+      slug,
+      subjKey: CONCEPT_CATEGORY_TO_SUBJ[c.category] || 'polity',
+    });
+  }
+  cachedConceptBySlug = bySlug;
+  cachedIndexedSyllabusConcepts = indexed;
+  return { conceptBySlug: bySlug, indexedConcepts: indexed };
+}
+
+const EMPTY_TOTALS_SENTINEL: Record<string, number> = {};
+type SylStatsResult = { overallPct: number; bySubject: Record<string, number> };
+const sylStatsCache = new WeakMap<Record<string, number>, WeakMap<object, SylStatsResult>>();
 
 export function computeLiveSyllabusStats(
   sylDone: Record<string, number>,
   totalsBySlug?: Record<string, number>,
-): { overallPct: number; bySubject: Record<string, number> } {
-  if (cachedSylStatsVal && cachedSylStatsKey === sylDone && cachedSylTotalsKey === totalsBySlug) {
-    return cachedSylStatsVal;
-  }
+): SylStatsResult {
+  const totalsKey = totalsBySlug ?? EMPTY_TOTALS_SENTINEL;
+  let byTotals = sylStatsCache.get(sylDone);
+  const hit = byTotals?.get(totalsKey);
+  if (hit) return hit;
+
   const counts: Record<string, { covered: number; total: number }> = {};
   for (const key of SYLLABUS_SUBJECT_KEYS) {
     counts[key] = { covered: 0, total: 0 };
@@ -149,12 +204,13 @@ export function computeLiveSyllabusStats(
   let totalCovered = 0;
   let totalConcepts = 0;
 
-  for (const concept of UPSC_SYLLABUS_CONCEPTS) {
-    const subjKey = CONCEPT_CATEGORY_TO_SUBJ[concept.category] || 'polity';
+  const { indexedConcepts } = ensureSyllabusIndexes();
+  for (let i = 0; i < indexedConcepts.length; i++) {
+    const concept = indexedConcepts[i];
+    const subjKey = concept.subjKey;
     if (!counts[subjKey]) counts[subjKey] = { covered: 0, total: 0 };
-    const slug = normalizeKeyword(concept.keyword);
-    const solved = sylDone[concept.keyword] || sylDone[slug] || 0;
-    const avail = Math.max(1, totalsBySlug?.[slug] || 1);
+    const solved = sylDone[concept.keyword] || sylDone[concept.slug] || 0;
+    const avail = Math.max(1, totalsBySlug?.[concept.slug] || 1);
     const isCovered = solved / avail >= 0.9;
     counts[subjKey].total += 1;
     totalConcepts += 1;
@@ -170,13 +226,15 @@ export function computeLiveSyllabusStats(
     bySubject[key] = entry && entry.total > 0 ? Math.round((entry.covered / entry.total) * 100) : 0;
   }
 
-  const res = {
+  const res: SylStatsResult = {
     overallPct: totalConcepts > 0 ? Math.round((totalCovered / totalConcepts) * 100) : 0,
     bySubject,
   };
-  cachedSylStatsKey = sylDone;
-  cachedSylTotalsKey = totalsBySlug;
-  cachedSylStatsVal = res;
+  if (!byTotals) {
+    byTotals = new WeakMap<object, SylStatsResult>();
+    sylStatsCache.set(sylDone, byTotals);
+  }
+  byTotals.set(totalsKey, res);
   return res;
 }
 
@@ -250,10 +308,13 @@ function setShareProfileResolved(resolved: boolean): void {
   }
 }
 
+const HYDRATION_DEBOUNCE_MS = 135;
 let hydrationNotifyScheduled = false;
+let hydrationDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flushLiveHydration(): void {
   hydrationNotifyScheduled = false;
+  hydrationDebounceTimer = undefined;
   liveHydrationListeners.forEach(fn => {
     try {
       fn();
@@ -264,17 +325,21 @@ function flushLiveHydration(): void {
 }
 
 export function notifyLiveHydration(): void {
-  if (typeof process !== 'undefined' && process.env?.JEST_WORKER_ID) {
+  const isDeterministicEnv =
+    (typeof process !== 'undefined' &&
+      (Boolean(process.env?.JEST_WORKER_ID) || process.env?.NODE_ENV === 'test')) ||
+    isDemoHarnessMode();
+  if (isDeterministicEnv) {
+    if (hydrationDebounceTimer) {
+      clearTimeout(hydrationDebounceTimer);
+      hydrationDebounceTimer = undefined;
+    }
     flushLiveHydration();
     return;
   }
   if (hydrationNotifyScheduled) return;
   hydrationNotifyScheduled = true;
-  if (typeof queueMicrotask === 'function') {
-    queueMicrotask(flushLiveHydration);
-  } else {
-    Promise.resolve().then(flushLiveHydration);
-  }
+  hydrationDebounceTimer = setTimeout(flushLiveHydration, HYDRATION_DEBOUNCE_MS);
 }
 
 export function subscribeLiveHydration(listener: () => void): () => void {
@@ -450,8 +515,26 @@ let globalUnsubs: Array<() => void> = [];
 let studyInterval: ReturnType<typeof setInterval> | undefined;
 let safetyTimer: ReturnType<typeof setTimeout> | undefined;
 let started = false;
+let lastBootstrappedUid: string | null = null;
+const hydrateInFlight = new Map<string, Promise<void>>();
+const activeHydrateCancelers = new Set<() => void>();
+
+function clearHydrateTimers(): void {
+  if (hydrationDebounceTimer) {
+    clearTimeout(hydrationDebounceTimer);
+    hydrationDebounceTimer = undefined;
+  }
+  hydrationNotifyScheduled = false;
+  for (const cancel of Array.from(activeHydrateCancelers)) {
+    cancel();
+  }
+  activeHydrateCancelers.clear();
+}
 
 export function teardownUserListeners(): void {
+  clearHydrateTimers();
+  hydrateInFlight.clear();
+  caFetchInFlight.clear();
   userUnsubs.forEach(fn => {
     try {
       fn();
@@ -484,20 +567,46 @@ export function teardownUserListeners(): void {
   liveStreakLastDateCache = null;
   liveQuizzesCache = [];
   liveMainsQuestionsCache = [];
+  lastSavedProfileJson = '';
+  (globalThis as { __paPhoneRegKey?: string }).__paPhoneRegKey = undefined;
   clearLivePracticeProgress();
+  clearLivePqbProgress();
+  clearActiveQuizQuestions();
+  clearMainsPageFiles();
+  setTqPickedFile(null);
   notifyLiveHydration();
 }
 
-function resetLiveSessionSeeds(displayName: string, email: string): void {
+function resetLiveSessionSeeds(
+  displayName: string,
+  email: string,
+  preservePendingUser = false,
+  isAccountSwitch = false,
+): void {
   liveFlashDeckCache = [];
   setS(s => ({
-    user: {
-      name: displayName,
-      first: displayName ? displayName.split(' ')[0] : '',
-      email,
-    },
+    user: preservePendingUser
+      ? {
+          name: displayName || s.user.name,
+          first: (displayName ? displayName.split(' ')[0] : '') || s.user.first,
+          email: email || s.user.email,
+        }
+      : {
+          name: displayName,
+          first: displayName ? displayName.split(' ')[0] : '',
+          email,
+        },
     me: {
       ...s.me,
+      ...(isAccountSwitch
+        ? {
+            plan: 'free' as Plan,
+            credits: 0,
+            vault: false,
+            city: '',
+            readArticleIds: undefined,
+          }
+        : {}),
       ledger: [],
       payments: [],
       phone: '',
@@ -511,11 +620,14 @@ function resetLiveSessionSeeds(displayName: string, email: string): void {
     NOTES: [],
     maps: [],
     tq: { ...s.tq, lib: [] },
+    pqb: { ...s.pqb, done: 0, revision: 0 },
     sylDone: {},
     attMap: {},
     subjectViewedAt: {},
     XSC: [],
     saved: new Set<string>(),
+    nsSaved: new Set<string>(),
+    savedLinks: [],
     nsRead: {} as unknown as typeof s.nsRead,
     xr: { done: {}, busy: -1 },
     qdb2: { ...s.qdb2, items: [] },
@@ -524,6 +636,9 @@ function resetLiveSessionSeeds(displayName: string, email: string): void {
     folders: [],
     FOLDERS: CORE_FOLDERS.map(f => [...f]),
     x4: { ...s.x4, scan: '', seen: {} },
+    vaultChatNoteId: null,
+    activeQuizResume: null,
+    seriesPaused: {},
   }));
 }
 
@@ -588,9 +703,20 @@ function hydrateSwrCaches(uid: string): void {
   cacheManager
     .get<LiveReelRecord[]>('live_reels_v1')
     .then(cached => {
-      if (!cached || !Array.isArray(cached) || cached.length === 0 || getCurrentUid() !== uid) return;
-      if (liveReelsCache.length === 0) {
-        setLiveReels(cached);
+      if (getCurrentUid() !== uid) return;
+      if (cached && Array.isArray(cached) && cached.length > 0) {
+        if (liveReelsCache.length === 0) {
+          setLiveReels(cached);
+        }
+      } else {
+        // Only fetch reels eagerly if SWR cache missed; warm cache refreshes in Wave 2.
+        fetchLiveReelsFromFirestore()
+          .then(fresh => {
+            if (getCurrentUid() !== uid || fresh.length === 0) return;
+            setLiveReels(fresh);
+            cacheManager.set('live_reels_v1', fresh, 6 * 60 * 60 * 1000).catch(() => { });
+          })
+          .catch(() => { });
       }
     })
     .catch(() => { });
@@ -603,14 +729,6 @@ function hydrateSwrCaches(uid: string): void {
         liveMainsQuestionsCache = cached;
         notifyLiveHydration();
       }
-    })
-    .catch(() => { });
-
-  fetchLiveReelsFromFirestore()
-    .then(fresh => {
-      if (getCurrentUid() !== uid || fresh.length === 0) return;
-      setLiveReels(fresh);
-      cacheManager.set('live_reels_v1', fresh, 6 * 60 * 60 * 1000).catch(() => { });
     })
     .catch(() => { });
 
@@ -675,169 +793,212 @@ function hydrateSwrCaches(uid: string): void {
     .catch(() => { });
 }
 
-async function hydrateUserOnce(uid: string): Promise<void> {
-  const todayIso = new Date().toISOString().split('T')[0];
-  const flashLang = getS().fcLang === 'hi' ? 'Hindi' : 'English';
-  const flashFallback = !isLiveSession() || isDemoHarnessMode() ? FLASH : [];
+function hydrateUserOnce(uid: string): Promise<void> {
+  const existing = hydrateInFlight.get(uid);
+  if (existing) return existing;
 
-  // Run independent feature groups concurrently so fast Home/Profile data updates
-  // immediately instead of waiting on all Firestore/API calls together.
-  const homeCaGroup = fetchCurrentAffairsFromFirestore(todayIso).then(todayCa => {
-    if (getCurrentUid() !== uid) return;
-    liveCurrentAffairsByDate = { ...liveCurrentAffairsByDate, [todayIso]: todayCa };
-    if (todayCa.length > 0) {
-      cacheManager.set(`today_ca_${todayIso}`, todayCa, 6 * 60 * 60 * 1000).catch(() => { });
-    }
-    notifyLiveHydration();
-  });
+  const isJestEnv = typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID);
+  const run = (async () => {
+    const todayIso = new Date().toISOString().split('T')[0];
+    const flashLang = getS().fcLang === 'hi' ? 'Hindi' : 'English';
+    const flashFallback = !isLiveSession() || isDemoHarnessMode() ? FLASH : [];
 
-  const homeStudyGroup = fetchWeeklyStudyData(uid).then(weeklyStudy => {
-    if (getCurrentUid() !== uid) return;
-    liveWeeklyStudyCache = weeklyStudy;
-    syncLiveStreakToFirebase(uid, weeklyStudy);
-    cacheManager.set(`weekly_study_${uid}`, weeklyStudy).catch(() => { });
-    notifyLiveHydration();
-  });
-
-  const homeFlashGroup = fetchFlashcards(flashLang, 30, uid).then(flashCards => {
-    if (getCurrentUid() !== uid) return;
-    const mappedDeck = mapFlashcardsToDeck(flashCards, flashFallback);
-    liveFlashDeckCache = mappedDeck;
-    if (mappedDeck.length > 0) {
-      cacheManager.set(`flashcards_${flashLang}_${uid}`, mappedDeck, 6 * 60 * 60 * 1000).catch(() => { });
-    }
-    notifyLiveHydration();
-  });
-
-  const accountGroup = Promise.all([
-    fetchCreditUsageLedger(uid),
-    fetchUserPayments(uid),
-  ]).then(([ledger, payments]) => {
-    if (getCurrentUid() !== uid) return;
-    cacheManager.set(`credit_ledger_${uid}`, ledger).catch(() => { });
-    cacheManager.set(`payments_${uid}`, payments).catch(() => { });
-    setS(s => ({
-      me: {
-        ...s.me,
-        ledger,
-        payments: payments as Payment[],
-      },
-    }));
-    notifyLiveHydration();
-  });
-
-  const studyGroup = Promise.all([
-    fetchUserMindmaps(uid),
-    fetchUserXrayScans(uid),
-    fetchMentorChatHistory(uid),
-    fetchCustomKnowledge(uid),
-    fetchCurrentAffairsFromFirestore(),
-  ]).then(([maps, xrayData, mentorChats, customKb, latestCa]) => {
-    if (getCurrentUid() !== uid) return;
-    mindmapsCache = Object.fromEntries(maps.map(m => [m.id, m]));
-    liveLatestArticlesCache = latestCa;
-    cacheManager.set(`mindmaps_${uid}`, maps).catch(() => { });
-    setS(s => {
-      const existingScanIds = new Set(xrayData.scans.map(sc => sc.id));
-      const localNewScans = s.XSC.filter(sc => sc.isNew && !existingScanIds.has(sc.id));
-      const mergedScans = [...xrayData.scans, ...localNewScans];
-      return {
-        maps: maps.map(mapMindmapToStoreItem),
-        qdb2: {
-          ...s.qdb2,
-          items: customKb.map(k => k.text),
-        },
-        XSC: mergedScans,
-        x4: xrayData.activeScanId ? { ...s.x4, scan: xrayData.activeScanId } : s.x4,
-        mlog: s.mlog.length === 0 ? mentorChats.map(mc => ({ q: mc.q, using: mc.using, html: mc.html })) : s.mlog,
-      };
+    // Wave 1: prioritize critical Home & Account data so first user interactions are never starved.
+    const homeCaGroup = fetchCurrentAffairsFromFirestore(todayIso).then(todayCa => {
+      if (getCurrentUid() !== uid) return;
+      liveCurrentAffairsByDate = { ...liveCurrentAffairsByDate, [todayIso]: todayCa };
+      if (todayCa.length > 0) {
+        cacheManager.set(`today_ca_${todayIso}`, todayCa, 6 * 60 * 60 * 1000).catch(() => { });
+      }
+      notifyLiveHydration();
     });
-    notifyLiveHydration();
-  });
 
-  const shouldFetchMains = liveMainsQuestionsCache.length === 0;
-  const practiceGroup = Promise.all([
-    fetchUserEvaluations(uid),
-    fetchUserQuizzes(uid),
-    shouldFetchMains ? fetchMainsQuestionsFromFirestore('English') : Promise.resolve(liveMainsQuestionsCache),
-    fetchQuestionBankProgress(uid),
-    fetchPracticeProgress(uid),
-  ]).then(([evals, quizzes, mainsBank, pqbProg, practiceProg]) => {
-    if (getCurrentUid() !== uid) return;
-    evaluationsCache = evals;
-    activeEvaluation = evals[0] ?? null;
-    liveQuizzesCache = quizzes;
-    if (shouldFetchMains && mainsBank.length > 0) {
-      liveMainsQuestionsCache = mainsBank;
-      cacheManager.set('mains_questions_English', mainsBank, 12 * 60 * 60 * 1000).catch(() => { });
-    }
-    setLivePqbProgress(pqbProg);
-    setLivePracticeProgress(practiceProg);
-    const livePqbSolvedCount = Object.keys(pqbProg.solvedByQuestionId || {}).length;
-    setS(s => ({
-      pqb: {
-        ...s.pqb,
-        done: livePqbSolvedCount,
-        revision: pqbProg.revisionCount || 0,
-      },
-    }));
-    notifyLiveHydration();
-  });
+    const homeStudyGroup = fetchWeeklyStudyData(uid).then(weeklyStudy => {
+      if (getCurrentUid() !== uid) return;
+      liveWeeklyStudyCache = weeklyStudy;
+      syncLiveStreakToFirebase(uid, weeklyStudy);
+      cacheManager.set(`weekly_study_${uid}`, weeklyStudy).catch(() => { });
+      notifyLiveHydration();
+    });
 
-  const shouldFetchNotesSys = notesSystemCache.length === 0;
-  const coursesAndNotesGroup = Promise.all([
-    shouldFetchNotesSys ? fetchNotesSystem(false) : Promise.resolve(notesSystemCache),
-    getDocs(query(collection(db, 'courses'), where('published', '==', true))).catch(() => null),
-    getDocs(collection(db, 'users', uid, 'course_progress')).catch(() => null),
-  ]).then(([nsys, coursesSnap, courseProgressSnap]) => {
-    if (getCurrentUid() !== uid) return;
-    if (shouldFetchNotesSys && nsys.length > 0) {
-      notesSystemCache = nsys;
-      cacheManager.set('notes_system', nsys, 12 * 60 * 60 * 1000).catch(() => { });
-    }
-    if (coursesSnap && !coursesSnap.empty) {
-      customCoursesCache = coursesSnap.docs.map(d => {
-        const data = d.data() as Record<string, unknown>;
-        return {
-          id: d.id,
-          title: String(data.title || 'Course'),
-          subtitle: data.subtitle ? String(data.subtitle) : undefined,
-          url: data.url ? String(data.url) : undefined,
-          subject: data.subject ? String(data.subject) : undefined,
-          paper: data.paper ? String(data.paper) : undefined,
-          category: data.category ? String(data.category) : undefined,
-          progress: typeof data.progress === 'number' ? data.progress : undefined,
-        };
+    const homeFlashGroup = fetchFlashcards(flashLang, 30, uid).then(flashCards => {
+      if (getCurrentUid() !== uid) return;
+      const mappedDeck = mapFlashcardsToDeck(flashCards, flashFallback);
+      liveFlashDeckCache = mappedDeck;
+      if (mappedDeck.length > 0) {
+        cacheManager.set(`flashcards_${flashLang}_${uid}`, mappedDeck, 6 * 60 * 60 * 1000).catch(() => { });
+      }
+      notifyLiveHydration();
+    });
+
+    const accountGroup = Promise.all([
+      fetchCreditUsageLedger(uid),
+      fetchUserPayments(uid),
+    ]).then(([ledger, payments]) => {
+      if (getCurrentUid() !== uid) return;
+      cacheManager.set(`credit_ledger_${uid}`, ledger).catch(() => { });
+      cacheManager.set(`payments_${uid}`, payments).catch(() => { });
+      setS(s => ({
+        me: {
+          ...s.me,
+          ledger,
+          payments: payments as Payment[],
+        },
+      }));
+      notifyLiveHydration();
+    });
+
+    const runWave2 = () => {
+      if (getCurrentUid() !== uid) return Promise.resolve();
+
+      const studyGroup = Promise.all([
+        fetchUserMindmaps(uid),
+        fetchUserXrayScans(uid),
+        fetchMentorChatHistory(uid),
+        fetchCustomKnowledge(uid),
+        fetchCurrentAffairsFromFirestore(),
+        fetchLiveReelsFromFirestore().catch(() => [] as LiveReelRecord[]),
+      ]).then(([maps, xrayData, mentorChats, customKb, latestCa, freshReels]) => {
+        if (getCurrentUid() !== uid) return;
+        mindmapsCache = Object.fromEntries(maps.map(m => [m.id, m]));
+        liveLatestArticlesCache = latestCa;
+        if (freshReels.length > 0) {
+          setLiveReels(freshReels);
+          cacheManager.set('live_reels_v1', freshReels, 6 * 60 * 60 * 1000).catch(() => { });
+        }
+        cacheManager.set(`mindmaps_${uid}`, maps).catch(() => { });
+        setS(s => {
+          const existingScanIds = new Set(xrayData.scans.map(sc => sc.id));
+          const localNewScans = s.XSC.filter(sc => sc.isNew && !existingScanIds.has(sc.id));
+          const mergedScans = [...xrayData.scans, ...localNewScans];
+          return {
+            maps: maps.map(mapMindmapToStoreItem),
+            qdb2: {
+              ...s.qdb2,
+              items: customKb.map(k => k.text),
+            },
+            XSC: mergedScans,
+            x4: xrayData.activeScanId ? { ...s.x4, scan: xrayData.activeScanId } : s.x4,
+            mlog: s.mlog.length === 0 ? mentorChats.map(mc => ({ q: mc.q, using: mc.using, html: mc.html })) : s.mlog,
+          };
+        });
+        notifyLiveHydration();
       });
+
+      const shouldFetchMains = liveMainsQuestionsCache.length === 0;
+      const practiceGroup = Promise.all([
+        fetchUserEvaluations(uid),
+        fetchUserQuizzes(uid),
+        shouldFetchMains ? fetchMainsQuestionsFromFirestore('English') : Promise.resolve(liveMainsQuestionsCache),
+        fetchQuestionBankProgress(uid),
+        fetchPracticeProgress(uid),
+      ]).then(([evals, quizzes, mainsBank, pqbProg, practiceProg]) => {
+        if (getCurrentUid() !== uid) return;
+        evaluationsCache = evals;
+        activeEvaluation = evals[0] ?? null;
+        liveQuizzesCache = quizzes;
+        if (shouldFetchMains && mainsBank.length > 0) {
+          liveMainsQuestionsCache = mainsBank;
+          cacheManager.set('mains_questions_English', mainsBank, 12 * 60 * 60 * 1000).catch(() => { });
+        }
+        setLivePqbProgress(pqbProg);
+        setLivePracticeProgress(practiceProg);
+        const livePqbSolvedCount = Object.keys(pqbProg.solvedByQuestionId || {}).length;
+        setS(s => ({
+          pqb: {
+            ...s.pqb,
+            done: livePqbSolvedCount,
+            revision: pqbProg.revisionCount || 0,
+          },
+        }));
+        notifyLiveHydration();
+      });
+
+      const shouldFetchNotesSys = notesSystemCache.length === 0;
+      const coursesAndNotesGroup = Promise.all([
+        shouldFetchNotesSys ? fetchNotesSystem(false) : Promise.resolve(notesSystemCache),
+        getDocs(query(collection(db, 'courses'), where('published', '==', true), limit(50))).catch(() => null),
+        getDocs(query(collection(db, 'users', uid, 'course_progress'), limit(50))).catch(() => null),
+      ]).then(([nsys, coursesSnap, courseProgressSnap]) => {
+        if (getCurrentUid() !== uid) return;
+        if (shouldFetchNotesSys && nsys.length > 0) {
+          notesSystemCache = nsys;
+          cacheManager.set('notes_system', nsys, 12 * 60 * 60 * 1000).catch(() => { });
+        }
+        if (coursesSnap && !coursesSnap.empty) {
+          customCoursesCache = coursesSnap.docs.map(d => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              title: String(data.title || 'Course'),
+              subtitle: data.subtitle ? String(data.subtitle) : undefined,
+              url: data.url ? String(data.url) : undefined,
+              subject: data.subject ? String(data.subject) : undefined,
+              paper: data.paper ? String(data.paper) : undefined,
+              category: data.category ? String(data.category) : undefined,
+              progress: typeof data.progress === 'number' ? data.progress : undefined,
+            };
+          });
+        } else {
+          customCoursesCache = [];
+        }
+
+        const nextCourseProgress: Record<string, CourseProgressRecord> = {};
+        if (courseProgressSnap && !courseProgressSnap.empty) {
+          courseProgressSnap.docs.forEach(d => {
+            const data = d.data() as Record<string, unknown>;
+            nextCourseProgress[d.id] = {
+              completedLectures: Array.isArray(data.completedLectures) ? data.completedLectures.map(Number) : [],
+              currentLecture: Number(data.currentLecture || 1),
+              positionSec: Number(data.positionSec || 0),
+              durationSec: Number(data.durationSec || 2950),
+            };
+          });
+        }
+        liveCourseProgressCache = nextCourseProgress;
+        notifyLiveHydration();
+      });
+
+      return Promise.allSettled([studyGroup, practiceGroup, coursesAndNotesGroup]);
+    };
+
+    const wave1Promise = Promise.allSettled([homeCaGroup, homeStudyGroup, homeFlashGroup, accountGroup]);
+    if (isJestEnv) {
+      await Promise.all([wave1Promise, runWave2()]);
     } else {
-      customCoursesCache = [];
-    }
-
-    const nextCourseProgress: Record<string, CourseProgressRecord> = {};
-    if (courseProgressSnap && !courseProgressSnap.empty) {
-      courseProgressSnap.docs.forEach(d => {
-        const data = d.data() as Record<string, unknown>;
-        nextCourseProgress[d.id] = {
-          completedLectures: Array.isArray(data.completedLectures) ? data.completedLectures.map(Number) : [],
-          currentLecture: Number(data.currentLecture || 1),
-          positionSec: Number(data.positionSec || 0),
-          durationSec: Number(data.durationSec || 2950),
+      await wave1Promise;
+      await new Promise<void>(resolve => {
+        let settled = false;
+        let handle: { cancel?: () => void } | undefined;
+        let tm: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (tm !== undefined) clearTimeout(tm);
+          handle?.cancel?.();
+          activeHydrateCancelers.delete(finish);
+          resolve();
         };
+        tm = setTimeout(finish, 420);
+        activeHydrateCancelers.add(finish);
+        const interactionMgr = getInteractionManager();
+        if (typeof interactionMgr?.runAfterInteractions === 'function') {
+          handle = interactionMgr.runAfterInteractions(() => {
+            if (settled) return;
+            if (tm !== undefined) clearTimeout(tm);
+            tm = setTimeout(finish, 120);
+          });
+        }
       });
+      if (getCurrentUid() !== uid) return;
+      await runWave2();
     }
-    liveCourseProgressCache = nextCourseProgress;
-    notifyLiveHydration();
+  })().finally(() => {
+    hydrateInFlight.delete(uid);
   });
 
-  await Promise.allSettled([
-    homeCaGroup,
-    homeStudyGroup,
-    homeFlashGroup,
-    accountGroup,
-    studyGroup,
-    practiceGroup,
-    coursesAndNotesGroup,
-  ]);
+  hydrateInFlight.set(uid, run);
+  return run;
 }
 
 function attachUserListeners(uid: string): void {
@@ -968,29 +1129,30 @@ function attachUserListeners(uid: string): void {
         : Array.isArray(data.customSubjects)
           ? data.customSubjects
           : [];
-      safeStorage.setItem(
-        `prepassist_profile_${uid}`,
-        JSON.stringify({
-          name: fullName,
-          first: displayFirst,
-          email: String(data.email || auth.currentUser?.email || sAfterSnap.user.email || ''),
-          plan,
-          rawTier,
-          credits: typeof data.credits === 'number' ? data.credits : sAfterSnap.me.credits,
-          vault,
-          phone: rawPhone,
-          city: typeof data.city === 'string' ? data.city.trim() : sAfterSnap.me.city,
-          profileIncomplete,
-          storageLimitBytes,
-          isUnlimitedStorage,
-          optional: typeof data.optionalSubject === 'string' ? data.optionalSubject : sAfterSnap.optional,
-          folders: customFoldersList,
-          lang: data.language === 'hi' || data.language === 'en' ? data.language : sAfterSnap.lang,
-          arSize: typeof prefs.arSize === 'number' ? prefs.arSize : prefs.bigText ? 2 : sAfterSnap.arSize,
-          streakDays: liveStreakDaysCache,
-          streakLastDate: liveStreakLastDateCache,
-        }),
-      ).catch(() => { });
+      const profileJson = JSON.stringify({
+        name: fullName,
+        first: displayFirst,
+        email: String(data.email || auth.currentUser?.email || sAfterSnap.user.email || ''),
+        plan,
+        rawTier,
+        credits: typeof data.credits === 'number' ? data.credits : sAfterSnap.me.credits,
+        vault,
+        phone: rawPhone,
+        city: typeof data.city === 'string' ? data.city.trim() : sAfterSnap.me.city,
+        profileIncomplete,
+        storageLimitBytes,
+        isUnlimitedStorage,
+        optional: typeof data.optionalSubject === 'string' ? data.optionalSubject : sAfterSnap.optional,
+        folders: customFoldersList,
+        lang: data.language === 'hi' || data.language === 'en' ? data.language : sAfterSnap.lang,
+        arSize: typeof prefs.arSize === 'number' ? prefs.arSize : prefs.bigText ? 2 : sAfterSnap.arSize,
+        streakDays: liveStreakDaysCache,
+        streakLastDate: liveStreakLastDateCache,
+      });
+      if (profileJson !== lastSavedProfileJson) {
+        lastSavedProfileJson = profileJson;
+        safeStorage.setItem(`prepassist_profile_${uid}`, profileJson).catch(() => { });
+      }
       if (isUnverifiedPassword && rawPhone && !sAfterSnap.signupPhone) {
         setS({
           signupPhone: rawPhone,
@@ -1033,6 +1195,7 @@ function attachUserListeners(uid: string): void {
 
   // 4. UPSC keyword syllabus mastery attendance realtime listener (4 channels)
   const unsubKeywords = subscribeUserKeywordAttendance(uid, attMap => {
+    const { conceptBySlug } = ensureSyllabusIndexes();
     const donePatch: Record<string, number> = {};
     const normalizedAttMap: Record<string, UserKeywordAttendance> = {};
     for (const [rawKey, rec] of Object.entries(attMap)) {
@@ -1044,7 +1207,7 @@ function attachUserListeners(uid: string): void {
         (rec.mainsAttended || 0);
       normalizedAttMap[rawKey] = rec;
       normalizedAttMap[slug] = rec;
-      const displayTitle = CONCEPT_BY_SLUG.get(slug);
+      const displayTitle = conceptBySlug.get(slug);
       if (displayTitle) {
         normalizedAttMap[displayTitle] = rec;
       }
@@ -1065,7 +1228,7 @@ function attachUserListeners(uid: string): void {
   userUnsubs.push(unsubKeywords);
 
   // 4b. Test series real-time sync (attempts, score, time spent, answered count across devices)
-  const unsubTestSeries = onSnapshot(collection(db, 'users', uid, 'test_series'), snap => {
+  const unsubTestSeries = onSnapshot(query(collection(db, 'users', uid, 'test_series'), limit(50)), snap => {
     const mapped = mapTestSeriesDocs(uid, snap.docs);
     testSeriesCache = mapped;
     const totalAttempts = mapped.reduce((a, b) => a + (b.attemptsCount || 0), 0);
@@ -1113,13 +1276,33 @@ function attachUserListeners(uid: string): void {
   }, 60_000);
 
   // 6. Stagger heavy one-shot collection hydrations by 60ms so users/{uid} (credits/plan/phone)
-  // gets priority on Firestore's WebChannel on initial launch.
-  const hydrateTimer = setTimeout(() => {
+  // gets priority on Firestore's WebChannel on initial launch (immediate in Jest tests).
+  const isJestEnv = typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID);
+  if (isJestEnv) {
     if (getCurrentUid() === uid) {
       hydrateUserOnce(uid).catch(() => { });
     }
-  }, 60);
-  userUnsubs.push(() => clearTimeout(hydrateTimer));
+  } else {
+    let cancelled = false;
+    let hydrateTimer: ReturnType<typeof setTimeout> | undefined;
+    const cancelHydrateTimer = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (hydrateTimer !== undefined) {
+        clearTimeout(hydrateTimer);
+        hydrateTimer = undefined;
+      }
+      activeHydrateCancelers.delete(cancelHydrateTimer);
+    };
+    hydrateTimer = setTimeout(() => {
+      cancelHydrateTimer();
+      if (getCurrentUid() === uid) {
+        hydrateUserOnce(uid).catch(() => { });
+      }
+    }, 60);
+    activeHydrateCancelers.add(cancelHydrateTimer);
+    userUnsubs.push(cancelHydrateTimer);
+  }
 }
 
 export function startBootstrap(): () => void {
@@ -1276,23 +1459,37 @@ export function startBootstrap(): () => void {
     if (payload) handleShareIntentPayload(payload);
   });
 
+  if (auth.currentUser && getS().stage === null) {
+    setSessionUid(auth.currentUser.uid);
+    go('app');
+  }
+
   safetyTimer = setTimeout(() => {
-    if (!auth.currentUser) {
-      Promise.all([safeStorage.getItem('hasCompletedOnboarding'), hasLegacyFirebaseAuthKey()]).then(
-        ([done, hasLegacyAuth]) => {
-          if (auth.currentUser) return;
-          if (done === 'true' || hasLegacyAuth) {
-            if (getS().stage === null || getS().stage === 'book') {
-              setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
-              go('auth');
-            }
-          } else if (getS().stage === null) {
-            go('book');
-          }
-        },
-      );
+    safetyTimer = undefined;
+    if (auth.currentUser) {
+      if (getS().stage === null) {
+        setSessionUid(auth.currentUser.uid);
+        go('app');
+        toast('Offline mode — showing cached data', 'wifi');
+      }
+      return;
     }
-  }, 4_000);
+    Promise.allSettled([safeStorage.getItem('hasCompletedOnboarding'), hasLegacyFirebaseAuthKey()]).then(
+      ([doneRes, hasLegacyRes]) => {
+        if (auth.currentUser) return;
+        const done = doneRes.status === 'fulfilled' ? doneRes.value : null;
+        const hasLegacyAuth = hasLegacyRes.status === 'fulfilled' ? hasLegacyRes.value : false;
+        if (done === 'true' || hasLegacyAuth) {
+          if (getS().stage === null || getS().stage === 'book') {
+            setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
+            go('auth');
+          }
+        } else if (getS().stage === null) {
+          go('book');
+        }
+      },
+    );
+  }, 5_000);
 
   const unsubAuth = onAuthStateChanged(auth, async currentUser => {
     if (safetyTimer) {
@@ -1301,17 +1498,29 @@ export function startBootstrap(): () => void {
     }
 
     if (currentUser) {
+      const usesPassword = currentUser.providerData?.some(p => p.providerId === 'password');
+      const isPhoneOnlyNoEmail =
+        !currentUser.email &&
+        !usesPassword &&
+        !currentUser.providerData?.some(p => p.providerId === 'google.com' || p.providerId === 'apple.com');
+      const curStage = getS().stage;
+      const isPendingVerifyPhoneFirst = curStage === 'verify' && isPhoneOnlyNoEmail;
+      const isAccountSwitch = Boolean(lastBootstrappedUid && lastBootstrappedUid !== currentUser.uid);
+      lastBootstrappedUid = currentUser.uid;
+
       setSessionUid(currentUser.uid);
       setSingularCustomUserId(currentUser.uid);
       setSingularUserDetails(currentUser.email || undefined, currentUser.phoneNumber || undefined);
-      safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => { });
+      if (!isPendingVerifyPhoneFirst) {
+        safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => { });
+      }
 
       const fullName = String(currentUser.displayName || '').trim();
       if (!isDemoHarnessMode()) {
-        resetLiveSessionSeeds(fullName, currentUser.email || '');
+        resetLiveSessionSeeds(fullName, currentUser.email || '', isPendingVerifyPhoneFirst, isAccountSwitch);
       }
 
-      const [localPrefs, cachedProfile, cachedLedger, cachedPayments] = await Promise.all([
+      const [localPrefsRes, cachedProfileRes, cachedLedgerRes, cachedPaymentsRes] = await Promise.allSettled([
         safeStorage.getJson<Partial<Me & { arSize?: unknown }>>(`prepassist_settings_${currentUser.uid}`),
         safeStorage.getJson<{
           name?: string;
@@ -1336,6 +1545,10 @@ export function startBootstrap(): () => void {
         cacheManager.get<Me['ledger']>(`credit_ledger_${currentUser.uid}`).catch(() => null),
         cacheManager.get<Payment[]>(`payments_${currentUser.uid}`).catch(() => null),
       ]);
+      const localPrefs = localPrefsRes.status === 'fulfilled' ? localPrefsRes.value : null;
+      const cachedProfile = cachedProfileRes.status === 'fulfilled' ? cachedProfileRes.value : null;
+      const cachedLedger = cachedLedgerRes.status === 'fulfilled' ? cachedLedgerRes.value : null;
+      const cachedPayments = cachedPaymentsRes.status === 'fulfilled' ? cachedPaymentsRes.value : null;
       if (cachedProfile) {
         if (typeof cachedProfile.streakDays === 'number' && cachedProfile.streakDays >= 0) {
           liveStreakDaysCache = cachedProfile.streakDays;
@@ -1391,18 +1604,46 @@ export function startBootstrap(): () => void {
       attachUserListeners(currentUser.uid);
       registerPushNotifications(currentUser.uid).catch(() => { });
       const me = getS().me;
-      scheduleStudyReminders({
+      const reminderOpts = {
         morning: Boolean(me.push && me.plan7),
         evening: Boolean(me.push && me.nudges),
-      }).catch(() => { });
+      };
+      const isJestScheduleEnv = typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID);
+      if (isJestScheduleEnv) {
+        scheduleStudyReminders(reminderOpts).catch(() => { });
+      } else {
+        let schedCancelled = false;
+        let schedTimer: ReturnType<typeof setTimeout> | undefined;
+        let schedHandle: { cancel?: () => void } | undefined;
+        const cancelSched = () => {
+          if (schedCancelled) return;
+          schedCancelled = true;
+          if (schedTimer !== undefined) clearTimeout(schedTimer);
+          schedHandle?.cancel?.();
+          activeHydrateCancelers.delete(cancelSched);
+        };
+        const runSched = () => {
+          if (schedCancelled) return;
+          cancelSched();
+          if (getCurrentUid() === currentUser.uid) {
+            scheduleStudyReminders(reminderOpts).catch(() => { });
+          }
+        };
+        schedTimer = setTimeout(runSched, 900);
+        activeHydrateCancelers.add(cancelSched);
+        userUnsubs.push(cancelSched);
+        const interactionMgr = getInteractionManager();
+        if (typeof interactionMgr?.runAfterInteractions === 'function') {
+          schedHandle = interactionMgr.runAfterInteractions(() => {
+            if (schedCancelled) return;
+            if (schedTimer !== undefined) clearTimeout(schedTimer);
+            schedTimer = setTimeout(runSched, 350);
+          });
+        }
+      }
 
-      const usesPassword = currentUser.providerData?.some(p => p.providerId === 'password');
-      const isPhoneOnlyNoEmail =
-        !currentUser.email &&
-        !usesPassword &&
-        !currentUser.providerData?.some(p => p.providerId === 'google.com' || p.providerId === 'apple.com');
-      const curStage = getS().stage;
-      if (curStage === null || curStage === 'book' || curStage === 'intro' || curStage === 'auth') {
+      const curStageAfter = getS().stage;
+      if (curStageAfter === null || curStageAfter === 'book' || curStageAfter === 'intro' || curStageAfter === 'auth') {
         if (isPhoneOnlyNoEmail) {
           const userSnap = await getDoc(doc(db, 'users', currentUser.uid)).catch(() => null);
           if (userSnap && !userSnap.exists()) {
@@ -1416,15 +1657,31 @@ export function startBootstrap(): () => void {
         if (usesPassword && !currentUser.emailVerified) {
           go('verify');
         } else {
+          // Close any stale pre-app sheet BEFORE transitioning to 'app' so sheets opened by
+          // cold-start notification routes (flushPendingBackgroundNotificationRoute) are preserved.
+          const sBeforeGo = getS();
+          if (
+            sBeforeGo.sheet.on &&
+            !sBeforeGo.me.profileIncomplete &&
+            sBeforeGo.sheet.key !== 'account' &&
+            sBeforeGo.sheet.key !== 'shareIntent'
+          ) {
+            closeSheet();
+          }
           go('app');
         }
       }
       const sAfter = getS();
-      if (!sAfter.me.profileIncomplete && sAfter.sheet.key !== 'account' && sAfter.sheet.key !== 'shareIntent') {
-        closeSheet();
+      if (
+        !sAfter.me.profileIncomplete &&
+        !sAfter.sheet.on &&
+        sAfter.sheet.key !== 'account' &&
+        sAfter.sheet.key !== 'shareIntent'
+      ) {
         resumeDeferredShare();
       }
     } else {
+      lastBootstrappedUid = null;
       setSessionUid(null);
       setPlanTheme('free');
       unsetSingularCustomUserId();
@@ -1454,11 +1711,13 @@ export function startBootstrap(): () => void {
 
 export function teardownBootstrap(): void {
   started = false;
+  lastBootstrappedUid = null;
   if (safetyTimer) {
     clearTimeout(safetyTimer);
     safetyTimer = undefined;
   }
   teardownUserListeners();
+  clearHydrateTimers();
   globalUnsubs.forEach(fn => {
     try {
       fn();
