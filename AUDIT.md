@@ -11,7 +11,7 @@
 ### 1. Command Results
 - `npx tsc --noEmit`: **PASS** (0 errors)
 - `npx eslint . --quiet`: **PASS** (0 errors)
-- `npx jest --ci --silent`: **PASS** (56/56 suites passed; 839 passed, 12 skipped, 0 failed)
+- `npx jest --ci --silent`: **PASS** (57/57 suites passed; 843 passed, 12 skipped, 0 failed — up from 839 baseline after adding 4 cold-start tests in `bootstrap.coldstart.test.ts`)
 - `node scripts/audit-sources.mjs`: **PASS** (153 UI files checked, 0 placeholders remaining)
 - `cd android && ./gradlew assembleRelease`: **PASS** (`BUILD SUCCESSFUL in 19s`)
 - `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphoneos -archivePath build/PrepAssist.xcarchive archive CODE_SIGNING_ALLOWED=NO` **ARCHIVE SUCCEEDED** (after `ShareIntentModule.mm` strong-pointer + `if (!strongInstance) return;` fix)
@@ -30,8 +30,8 @@
 
 | ID | Feature | Screens / Files | Status | Bugs Found |
 |---|---|---|---|---|
-| 1 | Auth: Email Signup / Login | `AuthStage.tsx`, `VerifyStage.tsx`, `flow.ts` | ⬜ not checked | |
-| 2 | Auth: Phone OTP (Dual) | `AuthStage.tsx`, `VerifyStage.tsx`, `AccountSheet.tsx`, `flow.ts` | ⬜ not checked | |
+| 1 | Auth: Email Signup / Login | `AuthStage.tsx`, `VerifyStage.tsx`, `flow.ts` | 🧪 code-verified, needs device test | `dismissKeyboard()` before submit, `toFriendlyError` maps Firebase codes, `authOnboarding.test.ts` (25/25) & `authFlow.test.ts` pass. **Device test steps**: (1) Sign up with new email -> verify OTP arrives & advances to app; (2) Sign in with wrong password -> friendly error shown; (3) Sign in with valid email -> enters app. |
+| 2 | Auth: Phone OTP (Dual) | `AuthStage.tsx`, `VerifyStage.tsx`, `AccountSheet.tsx`, `flow.ts` | 🧪 code-verified, needs device test | `textContentType="oneTimeCode"`, `autoComplete="sms-otp"`, `resendN` cooldown, `dismissKeyboard()` on submit/resend. **Device test steps**: (1) Enter `+91` phone -> request OTP -> keyboard dismisses; (2) Verify Android SMS auto-verify or manual 6-digit OTP entry; (3) Confirm 30s resend cooldown disables button; (4) Complete dual Email+Phone OTP signup without race. |
 | 3 | Auth: Google & Apple Sign-In | `AuthStage.tsx`, `flow.ts` | ⬜ not checked | |
 | 4 | Auth: Password Reset | `ForgotSheet.tsx`, `flow.ts` | ⬜ not checked | |
 | 5 | Auth: Profile Completion | `AccountSheet.tsx`, `bootstrap.ts` | ⬜ not checked | |
