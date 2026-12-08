@@ -9,3 +9,9 @@ reference/android/
 reference/ios/
 reference/verify-report.json
 parity/
+
+# Secrets & release signing keys (except debug.keystore)
+*adminsdk*.json
+*.p8
+*.keystore
+!debug.keystore
