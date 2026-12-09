@@ -82,7 +82,7 @@ android {
         applicationId "com.prepassist.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 23
+        versionCode 30
         versionName "2.0.0"
         missingDimensionStrategy 'store', 'play'
     }
