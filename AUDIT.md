@@ -14,7 +14,7 @@
 - `npx jest --ci --silent`: **PASS** (57/57 suites passed; 843 passed, 12 skipped, 0 failed — up from 839 baseline after adding 4 cold-start tests in `bootstrap.coldstart.test.ts`)
 - `node scripts/audit-sources.mjs`: **PASS** (153 UI files checked, 0 placeholders remaining)
 - `cd android && ./gradlew assembleRelease`: **PASS** (`BUILD SUCCESSFUL in 19s`)
-- `iOS pod install + Release build`: `pod install` **PASS** (149 pods); `xcodebuild -configuration Release -sdk iphoneos -archivePath build/PrepAssist.xcarchive archive CODE_SIGNING_ALLOWED=NO` **ARCHIVE SUCCEEDED** (after `ShareIntentModule.mm` strong-pointer + `if (!strongInstance) return;` fix)
+- `iOS pod install + Release build`: `pod install` **PASS** (150 pods, `react-native-razorpay 3.0.0`, `react-native-keyboard-controller 1.25.0`); `xcodebuild -configuration Release -sdk iphoneos -archivePath build/PrepAssist.xcarchive archive CODE_SIGNING_ALLOWED=NO` **FAIL** (`Ld` undefined symbol `_ogg_page_granulepos` / `_ogg_page_serialno` in `RNAudioAPI(OggOpusRemux.o)`)
 
 ### 2. Architecture & Listener Map
 - **Entry Point**: `mobile/index.js` -> `mobile/App.tsx` (wrapped in `GestureHandlerRootView`, `SafeAreaProvider`, `ErrorBoundary`)

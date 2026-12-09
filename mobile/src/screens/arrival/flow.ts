@@ -7,6 +7,7 @@
 // The logic of the arrival stage (book, intro, auth and verify), working on the store instead of the DOM.
 import { Platform } from 'react-native';
 import {
+  createUserWithEmailAndPassword,
   EmailAuthProvider,
   GoogleAuthProvider,
   linkWithCredential,
@@ -40,6 +41,7 @@ import {
 import { hasNativeModule } from '../../services/nativeAvailability';
 import { isDemoHarnessMode, setSessionUid, toFriendlyError } from '../../services/session';
 import { SingularEvents, trackSingularEvent } from '../../services/singular';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { sfx } from './sfx';
 
 const wait = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
@@ -91,7 +93,7 @@ export function detectIdentifierType(input: string): 'empty' | 'phone' | 'email'
 async function issueAndStoreTrustedDevice(): Promise<void> {
   const token = await issueTrustedDeviceAPI();
   if (token) {
-    await safeStorage.setItem(TRUSTED_DEVICE_STORAGE_KEY, token).catch(() => {});
+    await safeStorage.setItem(TRUSTED_DEVICE_STORAGE_KEY, token).catch(() => { });
   }
 }
 
@@ -102,6 +104,75 @@ export function consumeAutoVerifiedPhone(e164Phone: string): { verificationId: s
   if (!auto || Date.now() - auto.at > 120_000) return null;
   autoVerifiedByPhone.delete(e164Phone);
   return { verificationId: auto.verificationId, code: auto.code };
+}
+
+export function clearPendingAuthSession(): void {
+  pendingSignup = null;
+  autoVerifiedByPhone.clear();
+  __resetFlowTimers();
+}
+
+function getFirebaseErrCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return String((err as { code?: unknown }).code ?? '');
+  }
+  return '';
+}
+
+function isAutoRetryablePhoneErr(err: unknown): boolean {
+  const rawCode = getFirebaseErrCode(err);
+  const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    rawCode === 'auth/code-expired' ||
+    rawCode === 'auth/session-expired' ||
+    rawCode === 'auth/invalid-verification-code' ||
+    rawMsg.includes('auth/code-expired') ||
+    rawMsg.includes('auth/session-expired') ||
+    rawMsg.includes('auth/invalid-verification-code')
+  );
+}
+
+/**
+ * Completes sign-in for an Android auto-verified phone snapshot.
+ * When `autoPhone.code` is empty (Play Integrity instant verification), uses the native
+ * `@react-native-firebase/auth` credential directly instead of JS `PhoneAuthProvider.credential(id, '')`.
+ */
+async function signInWithAutoPhone(autoPhone: {
+  verificationId: string;
+  code?: string;
+}): Promise<{ user: User } | null> {
+  const code = (autoPhone.code ?? '').trim();
+  if (code) {
+    return signInWithCredential(auth, PhoneAuthProvider.credential(autoPhone.verificationId, code));
+  }
+  try {
+    const rnAuthMod = require('@react-native-firebase/auth') as {
+      default?: (() => {
+        signInWithCredential?: (cred: unknown) => Promise<{ user?: User }>;
+      }) & {
+        PhoneAuthProvider?: {
+          credential?: (token: string | null, secret?: string) => unknown;
+        };
+      };
+    };
+    const nativeProvider = rnAuthMod?.default?.PhoneAuthProvider;
+    const nativeAuth = typeof rnAuthMod?.default === 'function' ? rnAuthMod.default() : null;
+    if (
+      nativeProvider &&
+      typeof nativeProvider.credential === 'function' &&
+      nativeAuth &&
+      typeof nativeAuth.signInWithCredential === 'function'
+    ) {
+      const nativeCred = nativeProvider.credential(null, '');
+      const res = await nativeAuth.signInWithCredential(nativeCred);
+      if (res?.user) {
+        return { user: res.user };
+      }
+    }
+  } catch {
+    // Fall back cleanly if native instant sign-in is unavailable
+  }
+  return null;
 }
 
 function logPhoneOtpEvent(stage: string, e164Phone: string, err?: unknown): void {
@@ -120,16 +191,41 @@ function logPhoneOtpEvent(stage: string, e164Phone: string, err?: unknown): void
       errorCode: code || null,
       errorMessage: message ? message.slice(0, 300) : null,
       createdAt: Date.now(),
-    }).catch(() => {});
+    }).catch(() => { });
   } catch {
     // Non-fatal telemetry
   }
+}
+
+export function withAuthTimeout<T>(promise: Promise<T>, label = 'Authentication request', ms = 20_000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out. Please try again.`));
+    }, ms);
+    if (typeof (timer as unknown as { unref?: () => void }).unref === 'function') {
+      (timer as unknown as { unref: () => void }).unref();
+    }
+    promise.then(
+      val => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      err => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 export async function sendPhoneVerificationCode(e164Phone: string, forceResend = false): Promise<string> {
   if (!hasNativeModule('RNFBAuthModule')) {
     throw new Error('Mobile OTP sign-in requires rebuilding the native app binary, or sign in with email.');
   }
+  return withAuthTimeout(sendPhoneVerificationCodeInner(e164Phone, forceResend), 'Phone OTP request', 20_000);
+}
+
+async function sendPhoneVerificationCodeInner(e164Phone: string, forceResend = false): Promise<string> {
   const rnAuthMod = require('@react-native-firebase/auth') as {
     default: () => {
       verifyPhoneNumber: (
@@ -147,9 +243,19 @@ export async function sendPhoneVerificationCode(e164Phone: string, forceResend =
   return new Promise<string>((resolve, reject) => {
     let settled = false;
     let resolvedVerId = '';
+    const timeoutId = setTimeout(() => {
+      fail(new Error('SMS verification timed out. Please try again.'));
+    }, 45000);
+    const finishResolve = (verId: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      resolve(verId);
+    };
     const fail = (err?: Error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeoutId);
       logPhoneOtpEvent('error', e164Phone, err);
       reject(err || new Error('Failed to send SMS verification code.'));
     };
@@ -163,22 +269,18 @@ export async function sendPhoneVerificationCode(e164Phone: string, forceResend =
           resolvedVerId = snapshot.verificationId;
         }
         if (snapshot.state === 'verified') {
-          const verId = snapshot.verificationId || resolvedVerId;
+          const verId = snapshot.verificationId || resolvedVerId || '__native_auto__';
           logPhoneOtpEvent('verified', e164Phone);
-          if (verId) {
-            autoVerifiedByPhone.set(e164Phone, { verificationId: verId, code: snapshot.code, at: Date.now() });
-          }
-          if (!settled && verId) {
-            settled = true;
-            resolve(verId);
+          autoVerifiedByPhone.set(e164Phone, { verificationId: verId, code: snapshot.code, at: Date.now() });
+          if (!settled) {
+            finishResolve(verId);
           }
           return;
         }
         if (settled) return;
         if ((snapshot.state === 'sent' || snapshot.state === 'timeout') && snapshot.verificationId) {
           logPhoneOtpEvent(snapshot.state, e164Phone);
-          settled = true;
-          resolve(snapshot.verificationId);
+          finishResolve(snapshot.verificationId);
         } else if (snapshot.state === 'error') {
           fail(snapshot.error);
         }
@@ -357,24 +459,31 @@ export function introNext(): void {
 
 let focusT: ReturnType<typeof setTimeout> | undefined;
 
-/** authTab(m) L5919-L5927. The focus of #upName 400 ms later is done by the stage (authFocus). */
+/** authTab(m) L5919-L5927. */
 export function authTab(m: string | undefined): void {
+  dismissKeyboard();
   const mode = m ?? '';
+  if (focusT) {
+    clearTimeout(focusT);
+    focusT = undefined;
+  }
+  if (smsResendT) {
+    clearInterval(smsResendT);
+    smsResendT = undefined;
+  }
   setS(s => ({
     authMode: mode,
     authTries: 0,
     authFormIn: s.authFormIn + 1,
     loginPhoneStep: 'input',
     loginVerificationId: '',
+    smsResendN: 0,
     authF: { ...s.authF, inOtp: '' },
   }));
-  if (focusT) clearTimeout(focusT);
-  if (mode === 'up') {
-    focusT = setTimeout(() => setS(s => ({ authFocus: s.authFocus + 1 })), 400);
-  }
 }
 
 export function resetPhoneLogin(): void {
+  dismissKeyboard();
   setS(s => ({
     loginPhoneStep: 'input',
     loginVerificationId: '',
@@ -384,19 +493,40 @@ export function resetPhoneLogin(): void {
 }
 
 export async function resendLoginOtp(): Promise<void> {
+  dismissKeyboard();
+  if (smsOtpInFlight || getS().smsResendN > 0) return;
   const cleanDigits = normalizePhoneDigits(getS().authF.inEmail);
   if (!isValidIndianMobile(cleanDigits)) {
     toast('Enter a valid 10-digit mobile number first.', 'x');
     return;
   }
   const e164 = formatPhoneE164(cleanDigits);
+  smsOtpInFlight = true;
+  syncAuthBusy();
   toast(`Resending code to ${e164}…`, null);
   try {
     const verificationId = await sendPhoneVerificationCode(e164, true);
-    setS({ loginVerificationId: verificationId, loginPhoneStep: 'otp' });
+    const autoPhone = consumeAutoVerifiedPhone(e164);
+    if (autoPhone) {
+      const cred = await signInWithAutoPhone(autoPhone);
+      if (cred?.user) {
+        const profileInfo = await ensureUserProfile(cred.user, undefined, e164);
+        trackSingularEvent(SingularEvents.sngLogin, { method: 'phone' });
+        await completeLiveLogin(cred.user, 'phone', profileInfo);
+        return;
+      }
+    }
+    setS({
+      loginVerificationId: verificationId === '__native_auto__' ? '' : verificationId,
+      loginPhoneStep: 'otp',
+    });
+    startSmsResendCooldown(30);
     toast(`Verification code sent to ${e164}`, 'mail');
   } catch (err) {
     toast(toFriendlyError(err, 'Could not resend SMS code.'), 'x');
+  } finally {
+    smsOtpInFlight = false;
+    syncAuthBusy();
   }
 }
 
@@ -449,7 +579,12 @@ const IN_IDS: AuthFieldId[] = ['inEmail', 'inPw'];
 const UP_IDS: AuthFieldId[] = ['upName', 'upPhone', 'upEmail', 'upPw', 'upPw2'];
 
 let verifyPollT: ReturnType<typeof setInterval> | undefined;
-let authInFlight = false;
+let submitInFlight = false;
+let emailOtpInFlight = false;
+let smsOtpInFlight = false;
+const syncAuthBusy = (): void => {
+  setS({ authBusy: submitInFlight || emailOtpInFlight || smsOtpInFlight });
+};
 let pendingSignup: {
   fullName: string;
   cleanPhone: string;
@@ -492,10 +627,10 @@ export async function ensureUserProfile(
           doc(db, 'phone_registry', digits),
           { uid: user.uid, phone: formatPhoneE164(digits), updatedAt: Date.now() },
           { merge: true },
-        ).catch(() => {});
+        ).catch(() => { });
       }
       if (user.email) {
-        sendWelcomeEmailAPI({ to: user.email, userName: resolvedName }).catch(() => {});
+        sendWelcomeEmailAPI({ to: user.email, userName: resolvedName }).catch(() => { });
       }
       return { phoneDigits: normalizePhoneDigits(normalizedPhone), isNew: true, fullName: resolvedName };
     }
@@ -508,14 +643,14 @@ export async function ensureUserProfile(
       await updateDoc(userRef, {
         ...(shouldWriteName ? { fullName: name } : {}),
         ...(phone ? { phoneNumber: normalizedPhone } : {}),
-      }).catch(() => {});
+      }).catch(() => { });
     }
     if (resolvedDigits.length === 10) {
       setDoc(
         doc(db, 'phone_registry', resolvedDigits),
         { uid: user.uid, phone: formatPhoneE164(resolvedDigits), updatedAt: Date.now() },
         { merge: true },
-      ).catch(() => {});
+      ).catch(() => { });
     }
     return {
       phoneDigits: resolvedDigits,
@@ -531,17 +666,26 @@ export async function ensureUserProfile(
   }
 }
 
+let phonePromptT: ReturnType<typeof setTimeout> | undefined;
+
+function clearPhonePromptTimer(): void {
+  if (phonePromptT) {
+    clearTimeout(phonePromptT);
+    phonePromptT = undefined;
+  }
+}
+
 async function completeLiveLogin(
   user: User,
   method: 'password' | 'google' | 'apple' | 'phone',
   profileInfo?: { phoneDigits: string; isNew: boolean; fullName?: string },
 ): Promise<void> {
-  await safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => {});
+  await safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => { });
   setSessionUid(user.uid);
   const profile = profileInfo ?? (await ensureUserProfile(user));
   const displayName = (profile.fullName || user.displayName || '').trim();
   if (profile.fullName && user.displayName !== profile.fullName) {
-    updateProfile(user, { displayName: profile.fullName }).catch(() => {});
+    updateProfile(user, { displayName: profile.fullName }).catch(() => { });
   }
   const requiresPhoneCompletion = method === 'google' && profile.phoneDigits.length < 10;
   const shouldSoftPromptAppleProfile = method === 'apple' && profile.phoneDigits.length < 10;
@@ -561,7 +705,7 @@ async function completeLiveLogin(
     loginVerificationId: '',
   }));
 
-  issueAndStoreTrustedDevice().catch(() => {});
+  issueAndStoreTrustedDevice().catch(() => { });
   recordAuthLogAPI({
     userId: user.uid,
     email: user.email || user.phoneNumber || '',
@@ -569,7 +713,7 @@ async function completeLiveLogin(
     fullName: displayName || null,
     action: profile.isNew ? 'signup' : 'login',
     method,
-  }).catch(() => {});
+  }).catch(() => { });
 
   if (method === 'password' && !user.emailVerified) {
     const phoneE164 = profile.phoneDigits.length === 10 ? formatPhoneE164(profile.phoneDigits) : '';
@@ -586,17 +730,23 @@ async function completeLiveLogin(
         email: emailAddr,
         fullName: displayName || emailAddr.split('@')[0] || 'Aspirant',
         purpose: 'signup',
-      }).catch(() => {});
+      }).catch(() => { });
     }
     go('verify');
+    startEmailResendCooldown(30);
     return;
   }
   go('app');
+  clearPhonePromptTimer();
   if (requiresPhoneCompletion) {
     toast('Please add your 10-digit mobile number to complete your profile.', 'mail');
-    setTimeout(() => openSheet('account'), 350);
+    phonePromptT = setTimeout(() => {
+      phonePromptT = undefined;
+      openSheet('account');
+    }, 350);
   } else if (shouldSoftPromptAppleProfile) {
-    setTimeout(() => {
+    phonePromptT = setTimeout(() => {
+      phonePromptT = undefined;
       const cur = getS();
       const digits = String(cur.me.phone || '').replace(/\D/g, '');
       if (cur.stage === 'app' && !cur.sheet.on && digits.length < 10) {
@@ -608,12 +758,15 @@ async function completeLiveLogin(
 
 /** submitAuth(kind) L5955-L5968 */
 export async function submitAuth(kind: 'in' | 'up'): Promise<void> {
-  if (authInFlight) return;
-  authInFlight = true;
+  dismissKeyboard();
+  if (submitInFlight) return;
+  submitInFlight = true;
+  syncAuthBusy();
   try {
     await runSubmitAuth(kind);
   } finally {
-    authInFlight = false;
+    submitInFlight = false;
+    syncAuthBusy();
   }
 }
 
@@ -649,17 +802,28 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
             return;
           }
           if (td.clearToken) {
-            await safeStorage.removeItem(TRUSTED_DEVICE_STORAGE_KEY).catch(() => {});
+            await safeStorage.removeItem(TRUSTED_DEVICE_STORAGE_KEY).catch(() => { });
           }
         }
 
         toast(`Sending OTP to ${e164Phone}…`, null);
         const verificationId = await sendPhoneVerificationCode(e164Phone);
+        const autoPhone = consumeAutoVerifiedPhone(e164Phone);
+        if (autoPhone) {
+          const cred = await signInWithAutoPhone(autoPhone);
+          if (cred?.user) {
+            const profileInfo = await ensureUserProfile(cred.user, undefined, e164Phone);
+            trackSingularEvent(SingularEvents.sngLogin, { method: 'phone' });
+            await completeLiveLogin(cred.user, 'phone', profileInfo);
+            return;
+          }
+        }
         setS(s => ({
-          loginVerificationId: verificationId,
+          loginVerificationId: verificationId === '__native_auto__' ? '' : verificationId,
           loginPhoneStep: 'otp',
           authF: { ...s.authF, inOtp: '' },
         }));
+        startSmsResendCooldown(30);
         toast(`Verification code sent to ${e164Phone}`, 'mail');
       } catch (err) {
         toast(toFriendlyError(err, 'Failed to send SMS verification code.'), 'x');
@@ -675,6 +839,24 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
     }
     const verId = getS().loginVerificationId;
     if (!verId) {
+      const autoPhone = consumeAutoVerifiedPhone(e164Phone);
+      if (autoPhone) {
+        setS(s => ({ authSigning: s.authSigning + 1 }));
+        toast('Verifying code…', null);
+        try {
+          const cred = await signInWithAutoPhone(autoPhone);
+          if (cred?.user) {
+            const profileInfo = await ensureUserProfile(cred.user, undefined, e164Phone);
+            trackSingularEvent(SingularEvents.sngLogin, { method: 'phone' });
+            await completeLiveLogin(cred.user, 'phone', profileInfo);
+            return;
+          }
+        } catch (err) {
+          toast(toFriendlyError(err, 'Verification session expired. Request a new code.'), 'x');
+          setS({ loginPhoneStep: 'input' });
+          return;
+        }
+      }
       setS({ loginPhoneStep: 'input' });
       toast('Verification session expired. Request a new code.', 'x');
       return;
@@ -682,21 +864,19 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
     setS(s => ({ authSigning: s.authSigning + 1 }));
     toast('Verifying code…', null);
     try {
-      let cred;
+      let cred: { user: User } | null = null;
       try {
         cred = await signInWithCredential(auth, PhoneAuthProvider.credential(verId, otp));
       } catch (innerErr: unknown) {
-        const rawMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
         const auto = autoVerifiedByPhone.get(e164Phone);
-        if (
-          (rawMsg.includes('auth/code-expired') || rawMsg.includes('auth/session-expired')) &&
-          auto &&
-          Date.now() - auto.at < 120_000 &&
-          auto.verificationId &&
-          (auto.verificationId !== verId || (auto.code && auto.code !== otp))
-        ) {
-          cred = await signInWithCredential(auth, PhoneAuthProvider.credential(auto.verificationId, auto.code || otp));
-        } else {
+        if (isAutoRetryablePhoneErr(innerErr) && auto && Date.now() - auto.at < 120_000) {
+          if (auto.code && (auto.verificationId !== verId || auto.code !== otp)) {
+            cred = await signInWithCredential(auth, PhoneAuthProvider.credential(auto.verificationId, auto.code));
+          } else if (!auto.code) {
+            cred = await signInWithAutoPhone(auto);
+          }
+        }
+        if (!cred) {
           throw innerErr;
         }
       }
@@ -836,7 +1016,7 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
         }
       }
       if (auth.currentUser) {
-        await signOut(auth).catch(() => {});
+        await signOut(auth).catch(() => { });
       }
       autoVerifiedByPhone.delete(phoneE164);
       setS(s => ({
@@ -866,9 +1046,9 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
         sendEmailOtpAPI({ email, fullName, purpose: 'signup' }),
         hasNativeModule('RNFBAuthModule')
           ? sendPhoneVerificationCode(phoneE164).catch(err => {
-              smsErr = err;
-              return '';
-            })
+            smsErr = err;
+            return '';
+          })
           : Promise.resolve(''),
       ]);
       if (!emailOtpRes.success) {
@@ -877,12 +1057,46 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
         return;
       }
       const autoPhone = signupVerId ? consumeAutoVerifiedPhone(phoneE164) : null;
+      let autoVerifiedOk = false;
+      if (autoPhone && !auth.currentUser) {
+        const cred = await signInWithAutoPhone(autoPhone).catch(() => null);
+        if (cred?.user) {
+          const existingSnap = await getDoc(doc(db, 'users', cred.user.uid)).catch(() => null);
+          const hasOtherProvider = cred.user.providerData?.some(p => p.providerId !== 'phone');
+          if (existingSnap?.exists() || Boolean(cred.user.email) || hasOtherProvider) {
+            if (cleanPhone.length === 10) {
+              await setDoc(
+                doc(db, 'phone_registry', cleanPhone),
+                { uid: cred.user.uid, phone: phoneE164, updatedAt: Date.now() },
+                { merge: true },
+              ).catch(() => { });
+            }
+            await signOut(auth).catch(() => { });
+            pendingSignup = null;
+            setS(st => ({
+              signupPhone: '',
+              signupPhoneVerified: false,
+              signupVerificationId: '',
+              signupOtp: '',
+              authMode: 'in',
+              authErr: st.authErr.includes('upPhone') ? st.authErr : [...st.authErr, 'upPhone'],
+            }));
+            toast('An account is already connected with this mobile number. Please sign in instead.', 'x');
+            return;
+          }
+          autoVerifiedOk = true;
+        }
+      } else if (autoPhone) {
+        autoVerifiedOk = true;
+      }
       setS({
-        signupVerificationId: signupVerId,
-        ...(autoPhone ? { signupPhoneVerified: true, signupOtp: '' } : {}),
+        signupVerificationId: signupVerId === '__native_auto__' ? '' : signupVerId,
+        ...(autoVerifiedOk ? { signupPhoneVerified: true, signupOtp: '' } : {}),
       });
       go('verify');
-      if (autoPhone) {
+      startEmailResendCooldown(30);
+      startSmsResendCooldown(30);
+      if (autoVerifiedOk) {
         toast('Mobile number auto-verified', 'check');
       } else if (smsErr) {
         toast(toFriendlyError(smsErr, 'Could not send SMS verification code. Tap Resend SMS OTP.'), 'x');
@@ -894,28 +1108,40 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
 }
 
 /** A.forgotSend L6988 */
-export async function forgotSend(): Promise<void> {
+export async function forgotSend(emailOverride?: string): Promise<void> {
+  dismissKeyboard();
   if (isDemoHarnessMode()) {
     closeSheet();
     toast('Reset link sent — check your inbox', 'mail');
     return;
   }
-  const email = getS().authF.inEmail.trim();
+  const email = (emailOverride ?? getS().authF.inEmail).trim();
   if (!email) {
     toast('Enter your email address first', 'x');
     return;
   }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    toast('Please enter a valid email address.', 'x');
+    return;
+  }
+  if (submitInFlight) return;
+  submitInFlight = true;
+  syncAuthBusy();
   try {
     await sendPasswordResetEmail(auth, email, { url: 'https://prepassist.in/login' });
     closeSheet();
     toast('Reset link sent — check your inbox', 'mail');
   } catch (err) {
     toast(toFriendlyError(err, 'Unable to send reset email.'), 'x');
+  } finally {
+    submitInFlight = false;
+    syncAuthBusy();
   }
 }
 
 /** A.social L6989 */
 export async function social(p: string | undefined): Promise<void> {
+  dismissKeyboard();
   if (isDemoHarnessMode()) {
     toast('Continuing with ' + p + '…', null);
     await wait(1000);
@@ -923,6 +1149,9 @@ export async function social(p: string | undefined): Promise<void> {
     return;
   }
 
+  if (submitInFlight) return;
+  submitInFlight = true;
+  syncAuthBusy();
   const providerName = (p || '').toLowerCase();
   toast(`Continuing with ${p || 'account'}…`, null);
 
@@ -982,7 +1211,7 @@ export async function social(p: string | undefined): Promise<void> {
       );
       const userCred = await signInWithCredential(auth, appleCred);
       if (fullName) {
-        await updateProfile(userCred.user, { displayName: fullName }).catch(() => {});
+        await updateProfile(userCred.user, { displayName: fullName }).catch(() => { });
       }
       const profileInfo = await ensureUserProfile(userCred.user, fullName);
       trackSingularEvent(SingularEvents.sngLogin, { method: 'apple' });
@@ -1008,104 +1237,148 @@ export async function social(p: string | undefined): Promise<void> {
       return;
     }
     toast(toFriendlyError(err, 'Social sign-in failed. Try email instead.'), 'x');
+  } finally {
+    submitInFlight = false;
+    syncAuthBusy();
   }
 }
 
 // ---------------- verify ----------------
 
 export async function verifySignupEmailOtp(): Promise<void> {
+  dismissKeyboard();
   if (isDemoHarnessMode()) {
-    setS({ signupEmailVerified: true });
+    setS({ signupEmailVerified: true, verifyErr: '' });
     toast('Email address verified', 'check');
     return;
   }
+  if (emailOtpInFlight) return;
   const s = getS();
   const otp = s.signupEmailOtp.trim();
-  const email = (s.user.email || s.authF.upEmail).trim().toLowerCase();
+  const email = (s.user.email || s.authF.upEmail || s.authF.inEmail || auth.currentUser?.email || '').trim().toLowerCase();
   if (!/^\d{6}$/.test(otp)) {
-    toast('Enter the 6-digit verification code sent to your email.', 'x');
+    const msg = 'Enter the 6-digit verification code sent to your email.';
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
     return;
   }
-  const res = await verifyEmailOtpAPI({ email, otp });
-  if (!res.success || !res.verificationToken) {
-    toast(res.error || 'Incorrect email verification code.', 'x');
-    return;
+  emailOtpInFlight = true;
+  syncAuthBusy();
+  setS({ verifyErr: '' });
+  try {
+    const res = await verifyEmailOtpAPI({ email, otp });
+    if (!res.success || !res.verificationToken) {
+      const msg = res.error || 'Incorrect email verification code.';
+      setS({ verifyErr: msg });
+      toast(msg, 'x');
+      return;
+    }
+    setS({
+      signupEmailVerified: true,
+      signupEmailToken: res.verificationToken,
+      signupEmailOtp: '',
+      verifyErr: '',
+    });
+    toast('Email address verified', 'check');
+  } catch (err) {
+    const msg = toFriendlyError(err, 'Email verification failed. Please try again.');
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
+  } finally {
+    emailOtpInFlight = false;
+    syncAuthBusy();
   }
-  setS({
-    signupEmailVerified: true,
-    signupEmailToken: res.verificationToken,
-    signupEmailOtp: '',
-  });
-  toast('Email address verified', 'check');
 }
 
 export async function resendSignupEmailOtp(): Promise<void> {
+  dismissKeyboard();
+  if (emailOtpInFlight || getS().resendN > 0) return;
   const s = getS();
-  const email = (s.user.email || s.authF.upEmail).trim().toLowerCase();
-  const fullName = (s.user.name || s.authF.upName || 'Aspirant').trim();
+  const email = (s.user.email || s.authF.upEmail || s.authF.inEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const fullName = (s.user.name || s.authF.upName || auth.currentUser?.displayName || 'Aspirant').trim();
   if (!email) return;
+  emailOtpInFlight = true;
+  syncAuthBusy();
+  setS({ verifyErr: '' });
   toast(`Sending email code to ${email}…`, null);
-  const res = await sendEmailOtpAPI({ email, fullName, purpose: 'signup' });
-  if (res.success) {
-    toast(`6-digit code sent to ${email}`, 'mail');
-  } else {
-    toast(res.error || 'Could not send email verification code.', 'x');
+  try {
+    const res = await sendEmailOtpAPI({ email, fullName, purpose: 'signup' });
+    if (res.success) {
+      startEmailResendCooldown(30);
+      toast(`6-digit code sent to ${email}`, 'mail');
+    } else {
+      const msg = res.error || 'Could not send email verification code.';
+      setS({ verifyErr: msg });
+      toast(msg, 'x');
+    }
+  } catch (err) {
+    const msg = toFriendlyError(err, 'Could not send email verification code.');
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
+  } finally {
+    emailOtpInFlight = false;
+    syncAuthBusy();
   }
 }
 
 export async function verifySignupPhoneOtp(): Promise<void> {
+  dismissKeyboard();
   if (isDemoHarnessMode()) {
-    setS({ signupPhoneVerified: true });
+    setS({ signupPhoneVerified: true, verifyErr: '' });
     toast('Mobile number verified', 'check');
     return;
   }
+  if (smsOtpInFlight) return;
   const s = getS();
   const otp = s.signupOtp.trim();
   if (!/^\d{6}$/.test(otp)) {
-    toast('Enter the 6-digit SMS code sent to your mobile.', 'x');
+    const msg = 'Enter the 6-digit SMS code sent to your mobile.';
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
     return;
   }
   if (!s.signupVerificationId) {
-    toast('Tap Resend SMS to get a verification code.', 'x');
+    const msg = 'Tap Resend SMS to get a verification code.';
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
     return;
   }
+  smsOtpInFlight = true;
+  syncAuthBusy();
+  setS({ verifyErr: '' });
   try {
     const hasPhoneAlready = auth.currentUser?.providerData?.some(p => p.providerId === 'phone');
     if (hasPhoneAlready) {
       if (auth.currentUser?.phoneNumber === s.signupPhone) {
-        setS({ signupPhoneVerified: true, signupOtp: '' });
+        setS({ signupPhoneVerified: true, signupOtp: '', verifyErr: '' });
         toast('Mobile number verified', 'check');
         return;
       }
-      await signOut(auth).catch(() => {});
+      await signOut(auth).catch(() => { });
     }
 
     let phoneCred = PhoneAuthProvider.credential(s.signupVerificationId, otp);
     if (auth.currentUser) {
       await linkWithCredential(auth.currentUser, phoneCred);
-      setS({ signupPhoneVerified: true, signupOtp: '' });
+      setS({ signupPhoneVerified: true, signupOtp: '', verifyErr: '' });
       toast('Mobile number verified', 'check');
       return;
     }
 
-    let cred;
+    let cred: { user: User } | null = null;
     try {
       cred = await signInWithCredential(auth, phoneCred);
     } catch (innerErr: unknown) {
-      const rawMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
       const auto = autoVerifiedByPhone.get(s.signupPhone);
-      if (
-        (rawMsg.includes('auth/code-expired') || rawMsg.includes('auth/session-expired')) &&
-        auto &&
-        Date.now() - auto.at < 120_000
-      ) {
-        if (auto.verificationId && (auto.verificationId !== s.signupVerificationId || (auto.code && auto.code !== otp))) {
-          phoneCred = PhoneAuthProvider.credential(auto.verificationId, auto.code || otp);
+      if (isAutoRetryablePhoneErr(innerErr) && auto && Date.now() - auto.at < 120_000) {
+        if (auto.code && (auto.verificationId !== s.signupVerificationId || auto.code !== otp)) {
+          phoneCred = PhoneAuthProvider.credential(auto.verificationId, auto.code);
           cred = await signInWithCredential(auth, phoneCred);
-        } else {
-          throw innerErr;
+        } else if (!auto.code) {
+          cred = await signInWithAutoPhone(auto);
         }
-      } else {
+      }
+      if (!cred) {
         throw innerErr;
       }
     }
@@ -1118,9 +1391,9 @@ export async function verifySignupPhoneOtp(): Promise<void> {
           doc(db, 'phone_registry', digits),
           { uid: cred.user.uid, phone: formatPhoneE164(digits), updatedAt: Date.now() },
           { merge: true },
-        ).catch(() => {});
+        ).catch(() => { });
       }
-      await signOut(auth).catch(() => {});
+      await signOut(auth).catch(() => { });
       pendingSignup = null;
       setS(st => ({
         signupPhone: '',
@@ -1135,34 +1408,96 @@ export async function verifySignupPhoneOtp(): Promise<void> {
       return;
     }
 
-    setS({ signupPhoneVerified: true, signupOtp: '' });
+    setS({ signupPhoneVerified: true, signupOtp: '', verifyErr: '' });
     toast('Mobile number verified', 'check');
   } catch (err) {
-    toast(toFriendlyError(err, 'Invalid SMS code or number already linked to another account.'), 'x');
+    const msg = toFriendlyError(err, 'Invalid SMS code or number already linked to another account.');
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
+  } finally {
+    smsOtpInFlight = false;
+    syncAuthBusy();
   }
 }
 
 export async function resendSignupPhoneOtp(): Promise<void> {
+  dismissKeyboard();
+  if (smsOtpInFlight || getS().smsResendN > 0) return;
   const phoneE164 = getS().signupPhone;
   if (!phoneE164) return;
+  smsOtpInFlight = true;
+  syncAuthBusy();
+  setS({ verifyErr: '' });
   toast(`Sending SMS code to ${phoneE164}…`, null);
   try {
     const verificationId = await sendPhoneVerificationCode(phoneE164, true);
     const autoPhone = consumeAutoVerifiedPhone(phoneE164);
     if (autoPhone) {
-      setS({ signupVerificationId: verificationId, signupPhoneVerified: true, signupOtp: '' });
+      if (!auth.currentUser) {
+        const cred = await signInWithAutoPhone(autoPhone).catch(() => null);
+        if (cred?.user) {
+          const existingSnap = await getDoc(doc(db, 'users', cred.user.uid)).catch(() => null);
+          const hasOtherProvider = cred.user.providerData?.some(p => p.providerId !== 'phone');
+          if (existingSnap?.exists() || Boolean(cred.user.email) || hasOtherProvider) {
+            const digits = normalizePhoneDigits(phoneE164);
+            if (digits.length === 10) {
+              await setDoc(
+                doc(db, 'phone_registry', digits),
+                { uid: cred.user.uid, phone: formatPhoneE164(digits), updatedAt: Date.now() },
+                { merge: true },
+              ).catch(() => { });
+            }
+            await signOut(auth).catch(() => { });
+            pendingSignup = null;
+            setS(st => ({
+              signupPhone: '',
+              signupPhoneVerified: false,
+              signupVerificationId: '',
+              signupOtp: '',
+              authMode: 'in',
+              authErr: st.authErr.includes('upPhone') ? st.authErr : [...st.authErr, 'upPhone'],
+            }));
+            go('auth');
+            toast('An account is already connected with this mobile number. Please sign in instead.', 'x');
+            return;
+          }
+          setS({
+            signupVerificationId: verificationId === '__native_auto__' ? '' : verificationId,
+            signupPhoneVerified: true,
+            signupOtp: '',
+            verifyErr: '',
+          });
+          startSmsResendCooldown(30);
+          toast('Mobile number auto-verified', 'check');
+          return;
+        }
+      }
+      setS({
+        signupVerificationId: verificationId === '__native_auto__' ? '' : verificationId,
+        signupPhoneVerified: true,
+        signupOtp: '',
+        verifyErr: '',
+      });
+      startSmsResendCooldown(30);
       toast('Mobile number auto-verified', 'check');
       return;
     }
-    setS({ signupVerificationId: verificationId, signupOtp: '' });
+    setS({ signupVerificationId: verificationId, signupOtp: '', verifyErr: '' });
+    startSmsResendCooldown(30);
     toast(`SMS code sent to ${phoneE164}`, 'mail');
   } catch (err) {
-    toast(toFriendlyError(err, 'Could not send SMS code.'), 'x');
+    const msg = toFriendlyError(err, 'Could not send SMS code.');
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
+  } finally {
+    smsOtpInFlight = false;
+    syncAuthBusy();
   }
 }
 
 /** verified() L5972-L5978 */
 export async function verified(): Promise<void> {
+  dismissKeyboard();
   if (isDemoHarnessMode()) {
     setS({ vfDone: true });
     await wait(1100);
@@ -1170,65 +1505,92 @@ export async function verified(): Promise<void> {
     return;
   }
 
+  if (submitInFlight || emailOtpInFlight || smsOtpInFlight) return;
+  submitInFlight = true;
+  syncAuthBusy();
+  setS({ verifyErr: '' });
   try {
+    if (auth.currentUser && !getS().signupEmailVerified) {
+      await auth.currentUser.reload().catch(() => { });
+    }
     const st = getS();
     const emailOk = st.signupEmailVerified || Boolean(auth.currentUser?.emailVerified);
     if (!emailOk) {
-      toast('Please verify your email with the 6-digit OTP code.', 'x');
+      const msg = 'Please verify your email with the 6-digit OTP code.';
+      setS({ verifyErr: msg });
+      toast(msg, 'x');
       return;
     }
     const phoneOk = !st.signupPhone || st.signupPhoneVerified || Boolean(auth.currentUser?.phoneNumber);
     if (!phoneOk) {
-      toast('Please verify your mobile number with the 6-digit SMS code.', 'x');
+      const msg = 'Please verify your mobile number with the 6-digit SMS code.';
+      setS({ verifyErr: msg });
+      toast(msg, 'x');
       return;
     }
-    if (pendingSignup && auth.currentUser) {
-      const hasEmailProvider = auth.currentUser.providerData?.some(p => p.providerId === 'password');
-      if (!hasEmailProvider) {
-        const emailCred = EmailAuthProvider.credential(pendingSignup.email, pendingSignup.password);
-        await linkWithCredential(auth.currentUser, emailCred);
+    const hadPendingSignup = Boolean(pendingSignup);
+    if (pendingSignup) {
+      let targetUser = auth.currentUser;
+      if (!targetUser) {
+        const created = await createUserWithEmailAndPassword(
+          auth,
+          pendingSignup.email,
+          pendingSignup.password,
+        );
+        targetUser = created.user;
+      } else {
+        const hasEmailProvider = targetUser.providerData?.some(p => p.providerId === 'password');
+        if (!hasEmailProvider) {
+          const emailCred = EmailAuthProvider.credential(pendingSignup.email, pendingSignup.password);
+          await linkWithCredential(targetUser, emailCred);
+        }
       }
-      await safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => {});
-      await updateProfile(auth.currentUser, { displayName: pendingSignup.fullName }).catch(() => {});
-      await ensureUserProfile(auth.currentUser, pendingSignup.fullName, pendingSignup.phoneE164);
-      setSessionUid(auth.currentUser.uid);
-      issueAndStoreTrustedDevice().catch(() => {});
+      await safeStorage.setItem('hasCompletedOnboarding', 'true').catch(() => { });
+      await updateProfile(targetUser, { displayName: pendingSignup.fullName }).catch(() => { });
+      await ensureUserProfile(targetUser, pendingSignup.fullName, pendingSignup.phoneE164);
+      setSessionUid(targetUser.uid);
+      issueAndStoreTrustedDevice().catch(() => { });
       recordAuthLogAPI({
-        userId: auth.currentUser.uid,
+        userId: targetUser.uid,
         email: pendingSignup.email,
         phoneNumber: pendingSignup.phoneE164,
         fullName: pendingSignup.fullName,
         action: 'signup',
         method: 'password',
-      }).catch(() => {});
+      }).catch(() => { });
       trackSingularEvent(SingularEvents.sngCompleteRegistration, { method: 'email' });
       pendingSignup = null;
     }
     if (st.signupEmailToken) {
       await completeSignupAPI({
         fullName: st.user.name || st.authF.upName.trim(),
-        email: (st.user.email || st.authF.upEmail || st.authF.inEmail).trim().toLowerCase(),
+        email: (st.user.email || st.authF.upEmail || st.authF.inEmail || auth.currentUser?.email || '').trim().toLowerCase(),
         phoneNumber: st.signupPhone ? normalizePhoneDigits(st.signupPhone) : '',
         emailVerificationToken: st.signupEmailToken,
-      }).catch(() => {});
+      }).catch(() => { });
+      if (!hadPendingSignup && auth.currentUser) {
+        await auth.currentUser.reload().catch(() => { });
+      }
     }
     stopVerifyPoll();
-    setS({ vfDone: true });
+    setS({ vfDone: true, verifyErr: '' });
     await wait(900);
     go('app');
   } catch (err) {
-    toast(toFriendlyError(err, 'Could not confirm verification yet.'), 'x');
+    const msg = toFriendlyError(err, 'Could not confirm verification yet.');
+    setS({ verifyErr: msg });
+    toast(msg, 'x');
+  } finally {
+    submitInFlight = false;
+    syncAuthBusy();
   }
 }
 
 let resendT: ReturnType<typeof setInterval> | undefined;
+let smsResendT: ReturnType<typeof setInterval> | undefined;
 
-/** resend() L5979-L5985 */
-export function resend(): void {
-  if (getS().resendN > 0) return;
-  resendSignupEmailOtp().catch(() => {});
-  toast('A new link is on its way to ' + getS().user.email, 'mail');
-  let n = 30;
+function startEmailResendCooldown(seconds = 30): void {
+  let n = seconds;
   setS({ resendN: n });
   if (resendT) clearInterval(resendT);
   resendT = setInterval(() => {
@@ -1241,36 +1603,135 @@ export function resend(): void {
   }, 1000);
 }
 
+function startSmsResendCooldown(seconds = 30): void {
+  let n = seconds;
+  setS({ smsResendN: n });
+  if (smsResendT) clearInterval(smsResendT);
+  smsResendT = setInterval(() => {
+    n--;
+    setS({ smsResendN: Math.max(0, n) });
+    if (n <= 0 && smsResendT) {
+      clearInterval(smsResendT);
+      smsResendT = undefined;
+    }
+  }, 1000);
+}
+
+/** resend() L5979-L5985 */
+export function resend(): void {
+  dismissKeyboard();
+  if (getS().resendN > 0 || emailOtpInFlight) return;
+  if (isDemoHarnessMode()) {
+    startEmailResendCooldown(30);
+    toast('A new code is on its way to ' + getS().user.email, 'mail');
+    return;
+  }
+  resendSignupEmailOtp().catch(() => { });
+}
+
 /** A.changeEmail L6991 */
 export function changeEmail(): void {
+  dismissKeyboard();
   setS({ newEmail: getS().user.email });
   openSheet('changeEmail');
 }
 
 /** A.emailSave L6992 */
 export async function emailSave(): Promise<void> {
-  const email = (getS().newEmail || getS().user.email).trim();
-  if (!isDemoHarnessMode() && auth.currentUser && email && email !== auth.currentUser.email) {
-    try {
-      await verifyBeforeUpdateEmail(auth.currentUser, email);
-    } catch (err) {
-      toast(toFriendlyError(err, 'Please sign in again to change email.'), 'x');
+  dismissKeyboard();
+  const email = (getS().newEmail || getS().user.email).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    toast('Please enter a valid email address.', 'x');
+    return;
+  }
+  if (isDemoHarnessMode()) {
+    setS(s => ({ user: { ...s.user, email } }));
+    closeSheet();
+    toast('Code sent to ' + email, 'mail');
+    return;
+  }
+  if (emailOtpInFlight) return;
+  emailOtpInFlight = true;
+  syncAuthBusy();
+  try {
+    if (pendingSignup) {
+      const avail = await checkAuthAvailabilityAPI({ email });
+      if (!avail.available) {
+        toast(avail.error || 'An account is already connected with this email address.', 'x');
+        return;
+      }
+      pendingSignup.email = email;
+      setS(s => ({
+        user: { ...s.user, email },
+        authF: { ...s.authF, upEmail: email },
+        signupEmailVerified: false,
+        signupEmailOtp: '',
+        signupEmailToken: '',
+        verifyErr: '',
+      }));
+      const res = await sendEmailOtpAPI({
+        email,
+        fullName: pendingSignup.fullName || 'Aspirant',
+        purpose: 'signup',
+      });
+      if (!res.success) {
+        toast(res.error || 'Could not send email verification code.', 'x');
+        return;
+      }
+      startEmailResendCooldown(30);
+      closeSheet();
+      toast('6-digit code sent to ' + email, 'mail');
       return;
     }
+    if (auth.currentUser && email !== (auth.currentUser.email || '').toLowerCase()) {
+      await verifyBeforeUpdateEmail(auth.currentUser, email);
+    }
+    setS(s => ({ user: { ...s.user, email } }));
+    closeSheet();
+    toast('Link sent to ' + email, 'mail');
+  } catch (err) {
+    toast(toFriendlyError(err, 'Please sign in again to change email.'), 'x');
+  } finally {
+    emailOtpInFlight = false;
+    syncAuthBusy();
   }
-  setS(s => ({ user: { ...s.user, email } }));
-  closeSheet();
-  toast('Link sent to ' + email, 'mail');
 }
 
 /** go(name) L5620-L5623: the book / intro / verify resets. */
 export function onStageArrival(stage: string): void {
-  if (stage !== 'verify') stopVerifyPoll();
+  if (stage !== 'app') {
+    clearPhonePromptTimer();
+  }
+  if (stage === 'auth') {
+    pendingSignup = null;
+    autoVerifiedByPhone.clear();
+  }
+  if (stage !== 'book') {
+    stopAuto();
+    if (bookExitT) {
+      clearTimeout(bookExitT);
+      bookExitT = undefined;
+    }
+  }
+  if (stage !== 'verify') {
+    stopVerifyPoll();
+    if (resendT) {
+      clearInterval(resendT);
+      resendT = undefined;
+    }
+    if (smsResendT) {
+      clearInterval(smsResendT);
+      smsResendT = undefined;
+    }
+    emailOtpInFlight = false;
+    smsOtpInFlight = false;
+    setS({ resendN: 0, smsResendN: 0, verifyErr: '', authBusy: submitInFlight });
+  }
   if (stage === 'book') runBook();
   if (stage === 'intro') setIntro(0, true);
   if (stage === 'verify') {
     stopVerifyPoll();
-    setS({ vfDone: false });
+    setS({ vfDone: false, verifyErr: '' });
     if (!isDemoHarnessMode() && auth.currentUser && !auth.currentUser.emailVerified) {
       verifyPollT = setInterval(async () => {
         try {
@@ -1295,13 +1756,20 @@ export function onStageArrival(stage: string): void {
 
 /** Tests: stop the timers of this module. */
 export function __resetFlowTimers(): void {
+  clearPhonePromptTimer();
   if (focusT) clearTimeout(focusT);
   if (resendT) clearInterval(resendT);
+  if (smsResendT) clearInterval(smsResendT);
   if (autoT) clearTimeout(autoT);
   if (bookExitT) clearTimeout(bookExitT);
   stopVerifyPoll();
   focusT = undefined;
   resendT = undefined;
+  smsResendT = undefined;
   autoT = undefined;
   bookExitT = undefined;
+  submitInFlight = false;
+  emailOtpInFlight = false;
+  smsOtpInFlight = false;
+  pendingSignup = null;
 }
