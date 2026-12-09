@@ -33,7 +33,10 @@ import type { CrossFns, HandlerMap, ShellHooks } from './types';
 import { deleteUser, signOut as firebaseSignOut, updateProfile } from 'firebase/auth';
 import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
+import { clearPendingAuthSession } from '../screens/arrival/flow';
 import { teardownUserListeners } from '../services/bootstrap';
+import { cacheManager } from '../services/cacheManager';
+import { clearActiveQuizQuestions } from '../services/quizHelpers';
 import { createRazorpayOrderAPI, verifyRazorpayPaymentAPI } from '../services/api';
 import { persistSettingsPrefs } from '../services/accountHelpers';
 import { fetchUserPayments } from '../services/sync';
@@ -44,7 +47,11 @@ import {
   purchaseSubscription,
   restoreUserPurchases,
 } from '../services/iap';
-import { registerPushNotifications, scheduleStudyReminders } from '../services/pushNotifications';
+import {
+  cleanupPushNotificationsOnSignOut,
+  registerPushNotifications,
+  scheduleStudyReminders,
+} from '../services/pushNotifications';
 import { hasNativeModule } from '../services/nativeAvailability';
 import { getCurrentUid, isDemoHarnessMode, isLiveSession, setSessionUid, toFriendlyError } from '../services/session';
 import { clearSingularUserDetails, SingularEvents, trackSingularRevenue, unsetSingularCustomUserId } from '../services/singular';
@@ -89,24 +96,54 @@ const isPlan = (p: string): p is PlanId =>
   p === 'free' || p === 'pro' || p === 'ultimate';
 
 let pmN = 0;
+const planMagicTimers = new Set<ReturnType<typeof setTimeout>>();
+let planMagicTriggerTimer: ReturnType<typeof setTimeout> | undefined;
+
+function schedulePlanMagicTimer(fn: () => void, ms: number): void {
+  const id = setTimeout(() => {
+    planMagicTimers.delete(id);
+    fn();
+  }, ms);
+  planMagicTimers.add(id);
+}
+
+export function cancelPlanMagic(): void {
+  if (planMagicTriggerTimer) {
+    clearTimeout(planMagicTriggerTimer);
+    planMagicTriggerTimer = undefined;
+  }
+  for (const id of planMagicTimers) {
+    clearTimeout(id);
+  }
+  planMagicTimers.clear();
+  if (getS().planMagic.length > 0) {
+    setS({ planMagic: [] });
+  }
+}
+
+export function __resetAccountTimers(): void {
+  cancelPlanMagic();
+}
+
 /** window.planMagic (L10753-L10764). The overlay element is an entry of S.planMagic. */
 export function planMagic(p: PlanId): void {
+  for (const id of planMagicTimers) {
+    clearTimeout(id);
+  }
+  planMagicTimers.clear();
   const n = ++pmN;
-  setS(s => ({
-    planMagic: [
-      ...s.planMagic,
-      { n, p, sparks: planMagicSparks(), out: false },
-    ],
-  }));
-  setTimeout(() => setPlanTheme(p), 800);
-  setTimeout(
+  setS({
+    planMagic: [{ n, p, sparks: planMagicSparks(), out: false }],
+  });
+  schedulePlanMagicTimer(() => setPlanTheme(p), 800);
+  schedulePlanMagicTimer(
     () =>
       setS(s => ({
         planMagic: s.planMagic.map(o => (o.n === n ? { ...o, out: true } : o)),
       })),
     2500,
   );
-  setTimeout(
+  schedulePlanMagicTimer(
     () => setS(s => ({ planMagic: s.planMagic.filter(o => o.n !== n) })),
     3250,
   );
@@ -121,7 +158,13 @@ export function applyBuy(kind: string, id: string): void {
   setMe(M => {
     const out: Partial<Me> = {};
     if (kind === 'plan' && id === 'vault') out.vault = true;
-    else if (kind === 'plan' && isPlan(id)) out.plan = id;
+    else if (kind === 'plan' && id === 'starter') {
+      out.plan = 'free';
+      out.rawTier = 'starter';
+    } else if (kind === 'plan' && isPlan(id)) {
+      out.plan = id;
+      out.rawTier = id;
+    }
     if (it.credits) {
       out.credits = M.credits + it.credits;
       out.ledger = [
@@ -145,45 +188,107 @@ export function applyBuy(kind: string, id: string): void {
     return out;
   });
   const after = getS().me.plan;
-  if (kind === 'plan' && id !== 'vault' && after !== before)
-    setTimeout(() => planMagic(getS().me.plan), 650);
+  if (kind === 'plan' && id !== 'vault' && after !== before) {
+    if (planMagicTriggerTimer) clearTimeout(planMagicTriggerTimer);
+    planMagicTriggerTimer = setTimeout(() => {
+      planMagicTriggerTimer = undefined;
+      planMagic(getS().me.plan);
+    }, 650);
+  }
 }
 
-const logout = async (): Promise<void> => {
-  closeSheet();
-  stStop();
-  if (isLiveSession() && !isDemoHarnessMode()) {
-    teardownUserListeners();
-    unsetSingularCustomUserId();
-    clearSingularUserDetails();
-    try {
-      if (hasNativeModule('RNGoogleSignin')) {
-        const { GoogleSignin } = require('@react-native-google-signin/google-signin') as typeof import('@react-native-google-signin/google-signin');
-        await GoogleSignin.signOut().catch(() => { });
-      }
-    } catch {
-      // Native Google Sign-In module unavailable
-    }
-    await firebaseSignOut(auth).catch(() => { });
-    const safeStorage = require('../services/safeStorage').default as {
-      removeItem: (k: string) => Promise<void>;
-    };
-    safeStorage.removeItem('prepassist_trusted_device_token').catch(() => {});
-    setSessionUid(null);
-    resetStore();
-    setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
+function withBoundedTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  if (typeof process !== 'undefined' && process.env?.JEST_WORKER_ID) {
+    return promise.catch(() => undefined);
   }
-  setTab('home');
-  go('auth');
-  toast('You’ve been logged out', 'logout');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.catch(() => undefined),
+    new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+let logoutInFlight = false;
+
+const logout = async (opts?: { skipPushCleanup?: boolean }): Promise<void> => {
+  if (logoutInFlight) return;
+  logoutInFlight = true;
+  try {
+    setMe({ profileIncomplete: false });
+    closeSheet();
+    stStop();
+    cancelPlanMagic();
+    clearPendingAuthSession();
+    if (isLiveSession() && !isDemoHarnessMode()) {
+      toast('Logging out…', 'logout');
+      const uid = getCurrentUid() || auth.currentUser?.uid || undefined;
+      if (!opts?.skipPushCleanup) {
+        await withBoundedTimeout(cleanupPushNotificationsOnSignOut(uid), 3000);
+      }
+      teardownUserListeners();
+      clearActiveQuizQuestions();
+      cacheManager.clearAll().catch(() => { });
+      unsetSingularCustomUserId();
+      clearSingularUserDetails();
+      try {
+        if (hasNativeModule('RNGoogleSignin')) {
+          const { GoogleSignin } = require('@react-native-google-signin/google-signin') as typeof import('@react-native-google-signin/google-signin');
+          await withBoundedTimeout(GoogleSignin.signOut(), 2500);
+        }
+      } catch {
+        // Native Google Sign-In module unavailable
+      }
+      await withBoundedTimeout(firebaseSignOut(auth), 2500);
+      try {
+        const safeStorageMod = require('../services/safeStorage') as {
+          default?: { removeItem?: (k: string) => Promise<void> };
+          removeItem?: (k: string) => Promise<void>;
+        };
+        const storage = safeStorageMod?.default ?? safeStorageMod;
+        storage?.removeItem?.('prepassist_trusted_device_token')?.catch?.(() => {});
+      storage?.removeItem?.('pa:lastSession')?.catch?.(() => {});
+      } catch {
+        // ignore storage cleanup errors
+      }
+      setSessionUid(null);
+      resetStore();
+      setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
+    } else if (!isDemoHarnessMode()) {
+      setS(s => ({
+        authF: { ...s.authF, inPw: '', upPw: '', upPw2: '', inOtp: '' },
+        signupPhone: '',
+        signupPhoneVerified: false,
+        signupVerificationId: '',
+        signupOtp: '',
+        signupEmailVerified: false,
+        signupEmailOtp: '',
+        signupEmailToken: '',
+        vfDone: false,
+        verifyErr: '',
+      }));
+    }
+    setTab('home');
+    go('auth');
+    toast('You’ve been logged out', 'logout');
+  } finally {
+    logoutInFlight = false;
+  }
 };
 
-async function deleteCollectionDocs(colRef: ReturnType<typeof collection>): Promise<void> {
-  const snap = await getDocs(colRef).catch(() => null);
+const deleteSnapDocs = async (snap: Awaited<ReturnType<typeof getDocs>> | null): Promise<void> => {
   if (!snap || snap.empty) return;
   const batch = writeBatch(db);
   snap.docs.forEach(d => batch.delete(d.ref));
   await batch.commit().catch(() => { });
+};
+
+async function deleteCollectionDocs(colRef: ReturnType<typeof collection>): Promise<void> {
+  const snap = await getDocs(colRef).catch(() => null);
+  await deleteSnapDocs(snap);
 }
 
 const TOG_NAMES: Record<string, string> = {
@@ -217,7 +322,7 @@ const asTogEl = (el: unknown): TogEl | null =>
   el && typeof (el as TogEl).toggle === 'function' ? (el as TogEl) : null;
 
 export const handlers: HandlerMap = {
-  logout,
+  logout: () => logout(),
 
   /** L7037: el.classList.toggle('on'). The sheet row keeps its own on-state and passes { toggle }. */
   tog: (_x, el) => {
@@ -407,7 +512,12 @@ export const handlers: HandlerMap = {
         })
         .catch(() => {});
       if (k === 'plan' && id !== 'vault' && nextPatch.plan && nextPatch.plan !== beforePlan) {
-        setTimeout(() => planMagic(nextPatch.plan!), 650);
+        const targetPlan = nextPatch.plan;
+        if (planMagicTriggerTimer) clearTimeout(planMagicTriggerTimer);
+        planMagicTriggerTimer = setTimeout(() => {
+          planMagicTriggerTimer = undefined;
+          planMagic(targetPlan);
+        }, 650);
       }
     } catch (err: unknown) {
       setS({ buyStep: 'confirm' });
@@ -513,69 +623,78 @@ export const handlers: HandlerMap = {
     toast('Personal details updated', 'check');
   },
   delAsk: () => openSheet('delAsk'),
-  delGo: async () => {
-    closeSheet();
-    toast('Deleting your account…', 'trash');
-    const uid = getCurrentUid();
-    if (isDemoHarnessMode() || !isLiveSession() || !uid) {
-      await wait(1000);
-      await logout();
-      return;
-    }
-    try {
-      const currentUser = auth.currentUser;
-      const lastSignInMs = currentUser?.metadata?.lastSignInTime
-        ? Date.parse(currentUser.metadata.lastSignInTime)
-        : 0;
-      if (currentUser && lastSignInMs && Date.now() - lastSignInMs > 4.5 * 60 * 1000) {
-        toast('For security, please sign out and sign back in before deleting your account.', 'x');
-        return;
+  delGo: (() => {
+    let delInFlight = false;
+    return async () => {
+      if (delInFlight) return;
+      delInFlight = true;
+      try {
+        setMe({ profileIncomplete: false });
+        closeSheet();
+        toast('Deleting your account…', 'trash');
+        const uid = getCurrentUid();
+        if (isDemoHarnessMode() || !isLiveSession() || !uid) {
+          await wait(1000);
+          await logout();
+          return;
+        }
+        const currentUser = auth.currentUser;
+        const lastSignInMs = currentUser?.metadata?.lastSignInTime
+          ? Date.parse(currentUser.metadata.lastSignInTime)
+          : 0;
+        if (currentUser && lastSignInMs && Date.now() - lastSignInMs > 4.5 * 60 * 1000) {
+          toast('For security, please sign out and sign back in before deleting your account.', 'x');
+          return;
+        }
+        teardownUserListeners();
+        clearActiveQuizQuestions();
+        cacheManager.clearAll().catch(() => { });
+        const rawPh = String(getS().me.phone || currentUser?.phoneNumber || '').replace(/\D/g, '');
+        const clean10 = rawPh.length >= 10 ? rawPh.slice(-10) : '';
+        await Promise.all([
+          cleanupPushNotificationsOnSignOut(uid, { skipFirestore: true }).catch(() => { }),
+          getDocs(query(collection(db, 'cloud_notes'), where('userId', '==', uid)))
+            .then(deleteSnapDocs)
+            .catch(() => { }),
+          getDocs(query(collection(db, 'quiz_results'), where('userId', '==', uid)))
+            .then(deleteSnapDocs)
+            .catch(() => { }),
+          getDocs(query(collection(db, 'saved_websites'), where('userId', '==', uid)))
+            .then(deleteSnapDocs)
+            .catch(() => { }),
+          deleteCollectionDocs(collection(db, 'users', uid, 'evaluations')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'mindmaps')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'test_series')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'rag_notes')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'rag_knowledge')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'keyword_attendance')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'daily_stats')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'credit_usage')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'flashcards')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'flashcard_progress')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'xray_history')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'course_progress')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'calendar_sessions')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'study_plan')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'transactions')),
+          deleteCollectionDocs(collection(db, 'users', uid, 'export_requests')),
+          ...(clean10.length === 10
+            ? [deleteDoc(doc(db, 'phone_registry', clean10)).catch(() => { })]
+            : []),
+        ]);
+        await deleteDoc(doc(db, 'users', uid)).catch(() => { });
+        if (currentUser) {
+          await deleteUser(currentUser);
+        }
+        toast('Account deleted permanently', 'check');
+        await logout({ skipPushCleanup: true });
+      } catch (err) {
+        toast(toFriendlyError(err, 'Unable to delete account right now.'), 'x');
+      } finally {
+        delInFlight = false;
       }
-      teardownUserListeners();
-      const rawPh = String(getS().me.phone || currentUser?.phoneNumber || '').replace(/\D/g, '');
-      const clean10 = rawPh.length >= 10 ? rawPh.slice(-10) : '';
-      const [notesSnap, quizSnap, webSnap] = await Promise.all([
-        getDocs(query(collection(db, 'cloud_notes'), where('userId', '==', uid))).catch(() => null),
-        getDocs(query(collection(db, 'quiz_results'), where('userId', '==', uid))).catch(() => null),
-        getDocs(query(collection(db, 'saved_websites'), where('userId', '==', uid))).catch(() => null),
-      ]);
-      for (const snap of [notesSnap, quizSnap, webSnap]) {
-        if (!snap || snap.empty) continue;
-        const batch = writeBatch(db);
-        snap.docs.forEach(d => batch.delete(d.ref));
-        await batch.commit().catch(() => { });
-      }
-      await Promise.all([
-        deleteCollectionDocs(collection(db, 'users', uid, 'evaluations')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'mindmaps')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'test_series')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'rag_notes')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'rag_knowledge')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'keyword_attendance')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'daily_stats')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'credit_usage')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'flashcards')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'flashcard_progress')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'xray_history')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'course_progress')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'calendar_sessions')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'study_plan')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'transactions')),
-        deleteCollectionDocs(collection(db, 'users', uid, 'export_requests')),
-      ]);
-      if (clean10.length === 10) {
-        await deleteDoc(doc(db, 'phone_registry', clean10)).catch(() => { });
-      }
-      await deleteDoc(doc(db, 'users', uid)).catch(() => { });
-      if (currentUser) {
-        await deleteUser(currentUser);
-      }
-      toast('Account deleted permanently', 'check');
-      await logout();
-    } catch (err) {
-      toast(toFriendlyError(err, 'Unable to delete account right now.'), 'x');
-    }
-  },
+    };
+  })(),
   meTog: k => {
     if (k === undefined || !isTogKey(k)) return;
     const on = !getS().me[k];

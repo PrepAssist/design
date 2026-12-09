@@ -1462,6 +1462,37 @@ export function startBootstrap(): () => void {
   if (auth.currentUser && getS().stage === null) {
     setSessionUid(auth.currentUser.uid);
     go('app');
+  } else if (getS().stage === null) {
+    safeStorage
+      .getJson<{
+        uid?: string;
+        name?: string;
+        first?: string;
+        email?: string;
+        plan?: Plan;
+        credits?: number;
+        vault?: boolean;
+        phone?: string;
+      }>('pa:lastSession')
+      .then(last => {
+        if (last?.uid && getS().stage === null) {
+          setSessionUid(last.uid);
+          setS(s => ({
+            me: {
+              ...s.me,
+              ...(last.name ? { name: last.name } : {}),
+              ...(last.first ? { first: last.first } : {}),
+              ...(last.email ? { email: last.email } : {}),
+              ...(last.plan ? { plan: last.plan } : {}),
+              ...(typeof last.credits === 'number' ? { credits: last.credits } : {}),
+              ...(typeof last.vault === 'boolean' ? { vault: last.vault } : {}),
+              ...(last.phone ? { phone: last.phone } : {}),
+            },
+          }));
+          go('app');
+        }
+      })
+      .catch(() => {});
   }
 
   safetyTimer = setTimeout(() => {
@@ -1509,6 +1540,18 @@ export function startBootstrap(): () => void {
       lastBootstrappedUid = currentUser.uid;
 
       setSessionUid(currentUser.uid);
+      safeStorage
+        .setJson('pa:lastSession', {
+          uid: currentUser.uid,
+          name: String(currentUser.displayName || getS().me.name || '').trim(),
+          first: String(currentUser.displayName || getS().me.first || '').trim().split(/\s+/)[0] || '',
+          email: currentUser.email || getS().me.email || '',
+          plan: getS().me.plan,
+          credits: getS().me.credits,
+          vault: getS().me.vault,
+          phone: getS().me.phone,
+        })
+        .catch(() => {});
       setSingularCustomUserId(currentUser.uid);
       setSingularUserDetails(currentUser.email || undefined, currentUser.phoneNumber || undefined);
       if (!isPendingVerifyPhoneFirst) {
