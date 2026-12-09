@@ -866,7 +866,11 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
     try {
       let cred: { user: User } | null = null;
       try {
-        cred = await signInWithCredential(auth, PhoneAuthProvider.credential(verId, otp));
+        cred = await withAuthTimeout(
+          signInWithCredential(auth, PhoneAuthProvider.credential(verId, otp)),
+          'OTP verification',
+          20_000,
+        );
       } catch (innerErr: unknown) {
         const auto = autoVerifiedByPhone.get(e164Phone);
         if (isAutoRetryablePhoneErr(innerErr) && auto && Date.now() - auto.at < 120_000) {
@@ -969,7 +973,11 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
 
   try {
     if (kind === 'in') {
-      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const cred = await withAuthTimeout(
+        signInWithEmailAndPassword(auth, email, password),
+        'Email sign-in',
+        20_000,
+      );
       trackSingularEvent(SingularEvents.sngLogin, { method: 'email' });
       await completeLiveLogin(cred.user, 'password');
     } else {
@@ -1128,7 +1136,11 @@ export async function forgotSend(emailOverride?: string): Promise<void> {
   submitInFlight = true;
   syncAuthBusy();
   try {
-    await sendPasswordResetEmail(auth, email, { url: 'https://prepassist.in/login' });
+    await withAuthTimeout(
+      sendPasswordResetEmail(auth, email, { url: 'https://prepassist.in/login' }),
+      'Password reset',
+      20_000,
+    );
     closeSheet();
     toast('Reset link sent — check your inbox', 'mail');
   } catch (err) {
@@ -1176,7 +1188,11 @@ export async function social(p: string | undefined): Promise<void> {
         toast('Google Sign-In did not return an identity token.', 'x');
         return;
       }
-      const cred = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+      const cred = await withAuthTimeout(
+        signInWithCredential(auth, GoogleAuthProvider.credential(idToken)),
+        'Google sign-in',
+        20_000,
+      );
       const profileInfo = await ensureUserProfile(cred.user);
       trackSingularEvent(SingularEvents.sngLogin, { method: 'google' });
       await completeLiveLogin(cred.user, 'google', profileInfo);
@@ -1209,7 +1225,11 @@ export async function social(p: string | undefined): Promise<void> {
       const appleCred = new OAuthProvider('apple.com').credential(
         res.nonce ? { idToken: res.identityToken, rawNonce: res.nonce } : { idToken: res.identityToken },
       );
-      const userCred = await signInWithCredential(auth, appleCred);
+      const userCred = await withAuthTimeout(
+        signInWithCredential(auth, appleCred),
+        'Apple sign-in',
+        20_000,
+      );
       if (fullName) {
         await updateProfile(userCred.user, { displayName: fullName }).catch(() => { });
       }
@@ -1367,13 +1387,21 @@ export async function verifySignupPhoneOtp(): Promise<void> {
 
     let cred: { user: User } | null = null;
     try {
-      cred = await signInWithCredential(auth, phoneCred);
+      cred = await withAuthTimeout(
+        signInWithCredential(auth, phoneCred),
+        'Phone OTP verification',
+        20_000,
+      );
     } catch (innerErr: unknown) {
       const auto = autoVerifiedByPhone.get(s.signupPhone);
       if (isAutoRetryablePhoneErr(innerErr) && auto && Date.now() - auto.at < 120_000) {
         if (auto.code && (auto.verificationId !== s.signupVerificationId || auto.code !== otp)) {
           phoneCred = PhoneAuthProvider.credential(auto.verificationId, auto.code);
-          cred = await signInWithCredential(auth, phoneCred);
+          cred = await withAuthTimeout(
+        signInWithCredential(auth, phoneCred),
+        'Phone OTP verification',
+        20_000,
+      );
         } else if (!auto.code) {
           cred = await signInWithAutoPhone(auto);
         }
