@@ -89,6 +89,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>This app requires access to the camera to allow you to capture photos of handwritten answers and study notes.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>This app requires microphone access for audio playback and voice study features.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>This app requires access to the photo library to upload images for notes, X-Ray, and Mains evaluation.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
