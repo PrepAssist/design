@@ -14,7 +14,7 @@ const DERIVED_WEBSITE_URL = process.env.EXPO_PUBLIC_API_URL
 export const WEBSITE_BASE_URL = (
   process.env.EXPO_PUBLIC_WEBSITE_URL ||
   DERIVED_WEBSITE_URL ||
-  'https://www.prepassist.in'
+  'https://dashboard.prepassist.in'
 ).replace(/\/+$/, '');
 
 export interface RNUploadFile {
@@ -217,7 +217,20 @@ export async function prepareFileForUpload(fileUri: string, fileName?: string): 
     const cleanFileName = `safe_upload_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${extension}`;
     const safePath = `${FileSystem.CachesDirectoryPath}/${cleanFileName}`;
     const rawPath = fileUri.startsWith('file://') ? fileUri.substring(7) : fileUri;
-    const decodedPath = decodeURIComponent(rawPath);
+    let decodedPath = rawPath;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      decodedPath = rawPath;
+    }
+
+    if (
+      FileSystem.CachesDirectoryPath &&
+      rawPath.startsWith(`${FileSystem.CachesDirectoryPath}/safe_upload_`) &&
+      (await FileSystem.exists(rawPath).catch(() => false))
+    ) {
+      return `file://${rawPath}`;
+    }
 
     for (const candidate of [decodedPath, rawPath]) {
       try {
@@ -252,6 +265,72 @@ export async function prepareFileForUpload(fileUri: string, fileName?: string): 
   }
 }
 
+const DEFAULT_API_TIMEOUT_MS = 15000;
+
+function isAbortLikeError(err: unknown): boolean {
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') return true;
+    if (err.message.toLowerCase().includes('aborted')) return true;
+  }
+  return false;
+}
+
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = DEFAULT_API_TIMEOUT_MS,
+  timeoutMessage: string = 'Request timed out. Please check your connection and try again.',
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const callerSignal = init.signal as
+    | (AbortSignal & {
+        aborted?: boolean;
+        addEventListener?: (type: string, listener: () => void, options?: unknown) => void;
+        removeEventListener?: (type: string, listener: () => void) => void;
+      })
+    | undefined;
+
+  let timedOut = false;
+  let onCallerAbort: (() => void) | null = null;
+
+  if (controller && callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else if (typeof callerSignal.addEventListener === 'function') {
+      onCallerAbort = () => controller.abort();
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  const timer = controller
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs)
+    : null;
+
+  try {
+    return await fetch(url, {
+      ...init,
+      ...(controller
+        ? { signal: controller.signal as unknown as RequestInit['signal'] }
+        : {}),
+    });
+  } catch (err: unknown) {
+    if (timedOut || (!callerSignal?.aborted && isAbortLikeError(err))) {
+      const timeoutErr = new Error(timeoutMessage);
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (callerSignal && onCallerAbort && typeof callerSignal.removeEventListener === 'function') {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
+
 export async function uploadDocumentAPI(
   fileUri: string,
   fileName: string,
@@ -263,11 +342,16 @@ export async function uploadDocumentAPI(
   const formData = new FormData();
   appendFormFile(formData, 'file', { uri: safeUri, name: fileName, type: mimeType });
 
-  const response = await fetch(`${API_BASE_URL}/api/upload/`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: formData as unknown as RequestInit['body'],
-  });
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/upload/`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData as unknown as RequestInit['body'],
+    },
+    60000,
+    'Document upload timed out. Please try again.',
+  );
 
   if (!response.ok) {
     if (response.status === 413) {
@@ -281,10 +365,14 @@ export async function uploadDocumentAPI(
 
 export async function getJobStatusAPI(jobId: string, tokenOverride?: string): Promise<JobStatusResponse> {
   const token = await getRequiredToken(tokenOverride);
-  const response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/jobs/${jobId}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    15000,
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string };
     throw new Error(error.detail || `Failed to fetch job status (HTTP ${response.status})`);
@@ -294,10 +382,14 @@ export async function getJobStatusAPI(jobId: string, tokenOverride?: string): Pr
 
 export async function getDocumentStatusAPI(documentId: string, tokenOverride?: string): Promise<DocumentStatusResponse> {
   const token = await getRequiredToken(tokenOverride);
-  const response = await fetch(`${API_BASE_URL}/api/documents/${documentId}/status`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/documents/${documentId}/status`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    15000,
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string };
     throw new Error(error.detail || `Failed to fetch document status (HTTP ${response.status})`);
@@ -325,26 +417,16 @@ export async function xrayProcessFileAPI(
   if (subject) formData.append('subject', safeSubject.toLowerCase());
   if (pages && pages.trim()) formData.append('pages', pages.trim());
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10 * 60 * 1000);
-
-  let directRes: Response;
-  try {
-    directRes = await fetch(`${API_BASE_URL}/xray/process-file`, {
+  const directRes = await fetchWithTimeout(
+    `${API_BASE_URL}/xray/process-file`,
+    {
       method: 'POST',
       headers: { Authorization: token ? `Bearer ${token}` : 'Bearer dev-bypass-token' },
       body: formData as unknown as RequestInit['body'],
-      signal: controller.signal as unknown as RequestInit['signal'],
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : '';
-    if ((err instanceof Error && err.name === 'AbortError') || message.includes('aborted')) {
-      throw new Error('X-Ray extraction timed out. Please try a smaller file or page range.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+    },
+    180_000,
+    'X-Ray extraction timed out. Please try a smaller file or page range.',
+  );
 
   const resText = await directRes.text();
   if (!directRes.ok) {
@@ -380,39 +462,31 @@ export async function xrayQueryAPI(payload: {
   section_heading?: string | null;
 }): Promise<Record<string, unknown>> {
   const token = await getOptionalToken();
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45 * 1000);
-  try {
-    const response = await fetch(`${API_BASE_URL}/xray/query`, {
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/xray/query`,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: token ? `Bearer ${token}` : 'Bearer dev-bypass-token',
       },
       body: JSON.stringify(payload),
-      signal: controller.signal as unknown as RequestInit['signal'],
-    });
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      let errMsg = 'X-Ray on-demand query failed.';
-      try {
-        const parsed = JSON.parse(errText) as { detail?: string; error?: string };
-        errMsg = parsed.detail || parsed.error || errMsg;
-      } catch {
-        if (errText) errMsg = `${errMsg} ${errText.slice(0, 100)}`;
-      }
-      throw new Error(errMsg);
+    },
+    45 * 1000,
+    'X-Ray sentence analysis query timed out.',
+  );
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    let errMsg = 'X-Ray on-demand query failed.';
+    try {
+      const parsed = JSON.parse(errText) as { detail?: string; error?: string };
+      errMsg = parsed.detail || parsed.error || errMsg;
+    } catch {
+      if (errText) errMsg = `${errMsg} ${errText.slice(0, 100)}`;
     }
-    return (await response.json()) as Record<string, unknown>;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : '';
-    if ((err instanceof Error && err.name === 'AbortError') || message.includes('aborted')) {
-      throw new Error('X-Ray sentence analysis query timed out.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
+    throw new Error(errMsg);
   }
+  return (await response.json()) as Record<string, unknown>;
 }
 
 export async function evaluateMainsAPI(payload: {
@@ -429,14 +503,19 @@ export async function evaluateMainsAPI(payload: {
       ? await auth.currentUser?.getIdToken(true)
       : await getRequiredToken();
     if (!token) throw new Error('Authentication required. Please sign in again.');
-    return fetch(`${API_BASE_URL}/api/evaluate`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    return fetchWithTimeout(
+      `${API_BASE_URL}/api/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      90000,
+      'Mains evaluation timed out. Please try again.',
+    );
   };
   let response = await send(false);
   if (response.status === 401 && auth.currentUser) {
@@ -457,20 +536,25 @@ export async function generateQuizAIAPI(payload: {
   jobId?: string;
 }): Promise<BackendQuizResponse> {
   const token = await getOptionalToken();
-  const response = await fetch(`${API_BASE_URL}/quiz/generate-ai`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/quiz/generate-ai`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        topic: payload.topic,
+        difficulty: payload.difficulty || 'Medium',
+        numQuestions: payload.numQuestions || 10,
+        language: payload.language || 'English',
+        job_id: payload.jobId || `job_${Date.now()}`,
+      }),
     },
-    body: JSON.stringify({
-      topic: payload.topic,
-      difficulty: payload.difficulty || 'Medium',
-      numQuestions: payload.numQuestions || 10,
-      language: payload.language || 'English',
-      job_id: payload.jobId || `job_${Date.now()}`,
-    }),
-  });
+    45000,
+    'AI quiz generation timed out. Please try again.',
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
     throw new Error(error.detail || error.error || 'AI quiz generation failed.');
@@ -483,14 +567,19 @@ export async function extractQuizJSONAPI(
   language: string = 'English',
 ): Promise<BackendQuizResponse> {
   const token = await getRequiredToken();
-  const response = await fetch(`${API_BASE_URL}/quiz/process-pdf-json`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/quiz/process-pdf-json`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ pdfBase64, language }),
     },
-    body: JSON.stringify({ pdfBase64, language }),
-  });
+    90000,
+    'Quiz extraction timed out. Please try again.',
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string };
     throw new Error(error.detail || 'Quiz extraction failed');
@@ -513,11 +602,16 @@ export async function extractQuizAPI(
     formData.append('language', language);
     if (jobId) formData.append('job_id', jobId);
 
-    const response = await fetch(`${API_BASE_URL}/quiz/process-pdf`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: formData as unknown as RequestInit['body'],
-    });
+    const response = await fetchWithTimeout(
+      `${API_BASE_URL}/quiz/process-pdf`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData as unknown as RequestInit['body'],
+      },
+      90000,
+      'Quiz extraction timed out.',
+    );
     if (response.ok) {
       const parsed = (await response.json()) as BackendQuizResponse;
       if (Array.isArray(parsed.results) && parsed.results.length > 0) return parsed;
@@ -550,11 +644,15 @@ export async function extractQuizChunkedAPI(
     formData.append('language', language);
     formData.append('job_id', actualJobId);
 
-    const initRes = await fetch(`${API_BASE_URL}/quiz/init-extract`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: formData as unknown as RequestInit['body'],
-    });
+    const initRes = await fetchWithTimeout(
+      `${API_BASE_URL}/quiz/init-extract`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData as unknown as RequestInit['body'],
+      },
+      45000,
+    );
     if (initRes.ok) {
       initData = (await initRes.json()) as BackendQuizResponse;
     }
@@ -569,11 +667,15 @@ export async function extractQuizChunkedAPI(
       b64Form.append('pdfBase64', pdfBase64);
       b64Form.append('language', language);
       b64Form.append('job_id', actualJobId);
-      const b64Res = await fetch(`${API_BASE_URL}/quiz/init-extract`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: b64Form as unknown as RequestInit['body'],
-      }).catch(() => null);
+      const b64Res = await fetchWithTimeout(
+        `${API_BASE_URL}/quiz/init-extract`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: b64Form as unknown as RequestInit['body'],
+        },
+        45000,
+      ).catch(() => null);
       if (b64Res?.ok) {
         initData = (await b64Res.json()) as BackendQuizResponse;
       }
@@ -597,18 +699,22 @@ export async function extractQuizChunkedAPI(
   await Promise.all(
     Array.from({ length: totalSections }, async (_, sectionIndex) => {
       try {
-        const secRes = await fetch(`${API_BASE_URL}/quiz/process-section`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const secRes = await fetchWithTimeout(
+          `${API_BASE_URL}/quiz/process-section`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              job_id: resolvedJobId,
+              section_index: sectionIndex,
+              language,
+            }),
           },
-          body: JSON.stringify({
-            job_id: resolvedJobId,
-            section_index: sectionIndex,
-            language,
-          }),
-        });
+          45000,
+        );
         if (secRes.ok) {
           const secData = (await secRes.json()) as { questions?: BackendQuizQuestion[] };
           if (Array.isArray(secData.questions)) sectionSlots[sectionIndex] = secData.questions;
@@ -630,18 +736,22 @@ export async function extractQuizChunkedAPI(
 
   onProgress?.(90, 'Verifying syllabus coverage & calibrating answer keys...');
   try {
-    const finRes = await fetch(`${API_BASE_URL}/quiz/finalize-job`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    const finRes = await fetchWithTimeout(
+      `${API_BASE_URL}/quiz/finalize-job`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          job_id: resolvedJobId,
+          language,
+          client_questions: collectedQuestions,
+        }),
       },
-      body: JSON.stringify({
-        job_id: resolvedJobId,
-        language,
-        client_questions: collectedQuestions,
-      }),
-    });
+      30000,
+    );
     if (finRes.ok) {
       const finData = (await finRes.json()) as BackendQuizResponse;
       onProgress?.(100, 'Exam ready!');
@@ -666,14 +776,19 @@ export async function notesExtractUrlAPI(url: string, jobId?: string, noteId?: s
     formattedUrl = `https://${formattedUrl}`;
   }
 
-  const response = await fetch(`${API_BASE_URL}/api/extract/url`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/extract/url`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ url: formattedUrl, jobId, noteId }),
     },
-    body: JSON.stringify({ url: formattedUrl, jobId, noteId }),
-  });
+    30000,
+    'URL extraction timed out. Please try again.',
+  );
 
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: unknown };
@@ -702,16 +817,17 @@ export async function notesExtractOcrAPI(base64Image: string): Promise<string> {
 
   let lastError: unknown = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 90_000);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/extract/advanced/ocr`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ base64Image: formattedB64 }),
-        signal: controller.signal as unknown as RequestInit['signal'],
-      });
-      clearTimeout(timeoutId);
+      const res = await fetchWithTimeout(
+        `${API_BASE_URL}/api/extract/advanced/ocr`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ base64Image: formattedB64 }),
+        },
+        90_000,
+        'Handwriting OCR request timed out.',
+      );
       if (!res.ok) throw new Error(`Server returned status ${res.status}`);
       const result = (await res.json()) as {
         text?: string;
@@ -722,10 +838,11 @@ export async function notesExtractOcrAPI(base64Image: string): Promise<string> {
       const rawText = result.text || result.extractedText || result.markdownContext || result.ocrText || '';
       return getMarkdownContent(rawText);
     } catch (err: unknown) {
-      clearTimeout(timeoutId);
       lastError = err;
       const msg = err instanceof Error ? err.message : '';
-      const isTimeout = (err instanceof Error && err.name === 'AbortError') || msg.includes('timed out');
+      const isTimeout =
+        (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) ||
+        msg.includes('timed out');
       if (attempt < 2 && isTimeout) {
         await new Promise<void>(r => setTimeout(() => r(), 1200));
         continue;
@@ -766,11 +883,16 @@ export async function notesExtractDocumentAPI(fileInfo: {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE_URL}${endpoint}`, {
-    method: 'POST',
-    headers,
-    body: formData as unknown as RequestInit['body'],
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}${endpoint}`,
+    {
+      method: 'POST',
+      headers,
+      body: formData as unknown as RequestInit['body'],
+    },
+    90000,
+    'Document extraction timed out. Please try a smaller file.',
+  );
   if (!res.ok) {
     if (res.status === 413) {
       throw new Error('File exceeds the 32 MB server upload limit. Please compress or pick a smaller file.');
@@ -798,29 +920,27 @@ export async function pdfSplitNotesAPI(payload: {
     formData.append('allowed_subjects', payload.allowedSubjects.join(', '));
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 6 * 60 * 1000);
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/extract/advanced/pdf-split`, {
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/api/extract/advanced/pdf-split`,
+    {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: formData as unknown as RequestInit['body'],
-      signal: controller.signal as unknown as RequestInit['signal'],
-    });
-    if (!res.ok) {
-      if (res.status === 413) {
-        throw new Error('File exceeds the 32 MB server upload limit. Please compress or pick a smaller file.');
-      }
-      const error = (await res.json().catch(() => ({}))) as { detail?: string };
-      throw new Error(error.detail || 'Split PDF extraction failed');
+    },
+    180_000,
+    'Split PDF extraction timed out. Please try a smaller file.',
+  );
+  if (!res.ok) {
+    if (res.status === 413) {
+      throw new Error('File exceeds the 32 MB server upload limit. Please compress or pick a smaller file.');
     }
-    return (await res.json()) as {
-      chunks: Record<string, string>;
-      splits: Array<{ subject: string; content: string }>;
-    };
-  } finally {
-    clearTimeout(timeoutId);
+    const error = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(error.detail || 'Split PDF extraction failed');
   }
+  return (await res.json()) as {
+    chunks: Record<string, string>;
+    splits: Array<{ subject: string; content: string }>;
+  };
 }
 
 export async function aiMergeNotesAPI(
@@ -828,14 +948,19 @@ export async function aiMergeNotesAPI(
   updates: Array<Record<string, unknown>>,
 ): Promise<{ mergedText: string }> {
   const token = await getRequiredToken();
-  const response = await fetch(`${API_BASE_URL}/api/notes/merge-updates`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/notes/merge-updates`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ existingContent, updates }),
     },
-    body: JSON.stringify({ existingContent, updates }),
-  });
+    30000,
+    'AI note merge timed out. Please try again.',
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
     throw new Error(error.detail || error.error || 'Merge failed');
@@ -850,14 +975,19 @@ export async function notesCheckUpdatesAPI(payload: {
   ignoredUpdateIds?: string[];
 }): Promise<{ updates: Array<Record<string, unknown>> }> {
   const token = await getOptionalToken();
-  const response = await fetch(`${API_BASE_URL}/api/notes/check-updates`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/notes/check-updates`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+    15000,
+    'Checking topic updates timed out.',
+  );
   if (!response.ok) throw new Error('Failed to check topic updates');
   return response.json() as Promise<{ updates: Array<Record<string, unknown>> }>;
 }
@@ -871,11 +1001,16 @@ export async function notesGenerateAPI(
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const response = await fetch(`${API_BASE_URL}/api/notes/generate`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ topic, subject, top_k: topK, userId: auth.currentUser?.uid }),
-  });
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/notes/generate`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ topic, subject, top_k: topK, userId: auth.currentUser?.uid }),
+    },
+    45000,
+    'Note generation timed out. Please try again.',
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
     throw new Error(error.detail || error.error || 'RAG generation failed');
@@ -891,11 +1026,16 @@ export async function notesSeedAPI(content: string, source: string = 'Manual Use
   const token = await getOptionalToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(`${API_BASE_URL}/api/notes/seed`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ content, source }),
-  });
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/notes/seed`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content, source }),
+    },
+    15000,
+    'Vector seeding timed out.',
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
     throw new Error(error.detail || error.error || 'Vector seeding failed');
@@ -905,10 +1045,14 @@ export async function notesSeedAPI(content: string, source: string = 'Manual Use
 
 export async function deleteBackendNoteAPI(noteId: string): Promise<void> {
   const token = await getOptionalToken();
-  await fetch(`${API_BASE_URL}/api/notes/${noteId}`, {
-    method: 'DELETE',
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-  }).catch(() => {});
+  await fetchWithTimeout(
+    `${API_BASE_URL}/api/notes/${noteId}`,
+    {
+      method: 'DELETE',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    },
+    15000,
+  ).catch(() => {});
 }
 
 export async function processNewspaperAPI(
@@ -916,14 +1060,19 @@ export async function processNewspaperAPI(
   provider: string,
 ): Promise<Record<string, unknown>> {
   const token = await getRequiredToken();
-  const response = await fetch(`${API_BASE_URL}/api/extract/advanced/newspaper`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/extract/advanced/newspaper`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ fileUrl, provider }),
     },
-    body: JSON.stringify({ fileUrl, provider }),
-  });
+    60000,
+    'Newspaper extraction timed out. Please try again.',
+  );
 
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: unknown; error?: string };
@@ -945,14 +1094,19 @@ export async function langchainRAGAPI(
   topK: number = 5,
 ): Promise<{ answer?: string; result?: string; sources?: unknown[] }> {
   const token = await getRequiredToken();
-  const response = await fetch(`${API_BASE_URL}/api/rag/query`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/rag/query`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ query: queryText, subject, top_k: topK }),
     },
-    body: JSON.stringify({ query: queryText, subject, top_k: topK }),
-  });
+    30000,
+    'Vault search timed out. Please try again.',
+  );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
     throw new Error(error.detail || error.error || 'RAG query failed');
@@ -964,14 +1118,19 @@ export async function mentorAgentAPI(
   messages: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
 ): Promise<{ text: string }> {
   const token = await getOptionalToken();
-  const response = await fetch(`${API_BASE_URL}/api/agent`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}/api/agent`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ messages }),
     },
-    body: JSON.stringify({ messages }),
-  });
+    30000,
+    'AI Mentor request timed out. Please try again.',
+  );
   const data = (await response.json().catch(() => ({}))) as {
     text?: string;
     answer?: string;
@@ -1018,11 +1177,16 @@ function parseMindmapJson(raw: string, fallbackTopic: string): MindmapData | nul
 
 export async function generateMindmapAPI(topic: string): Promise<{ mapData: MindmapData }> {
   try {
-    const response = await fetch(`${WEBSITE_BASE_URL}/api/mindmaps/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ topic }),
-    });
+    const response = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/mindmaps/generate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic }),
+      },
+      20000,
+      'Mindmap generation timed out.',
+    );
     if (response.ok) {
       const data = (await response.json().catch(() => null)) as { mapData?: MindmapData } | null;
       if (data?.mapData && Array.isArray(data.mapData.children) && data.mapData.children.length > 0) {
@@ -1051,24 +1215,17 @@ export async function generateMindmapAPI(topic: string): Promise<{ mapData: Mind
 function postWebsiteJson(
   path: string,
   payload: Record<string, unknown>,
-  timeoutMs = 20000,
+  timeoutMs = 15000,
 ): Promise<Response> {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  return fetch(`${WEBSITE_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    ...(controller ? { signal: controller.signal as unknown as RequestInit['signal'] } : {}),
-  }).then(
-    res => {
-      if (timer) clearTimeout(timer);
-      return res;
+  return fetchWithTimeout(
+    `${WEBSITE_BASE_URL}${path}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     },
-    err => {
-      if (timer) clearTimeout(timer);
-      throw err;
-    },
+    timeoutMs,
+    'Request timed out. Please check your connection and try again.',
   );
 }
 
@@ -1082,9 +1239,16 @@ export async function createRazorpayOrderAPI(payload: {
     currency: payload.currency || 'INR',
     receipt: payload.receipt,
   });
-  const data = (await response.json().catch(() => ({}))) as { id?: string; amount?: number; currency?: string; error?: string };
+  const data = (await response.json().catch(() => ({}))) as {
+    id?: string;
+    amount?: number;
+    currency?: string;
+    error?: string;
+    detail?: string;
+    message?: string;
+  };
   if (!response.ok || !data.id) {
-    throw new Error(data.error || 'Unable to create payment order.');
+    throw new Error(data.error || data.detail || data.message || 'Unable to create payment order.');
   }
   return { id: data.id, amount: data.amount || payload.amount, currency: data.currency || 'INR' };
 }
@@ -1100,9 +1264,15 @@ export async function verifyRazorpayPaymentAPI(payload: {
   userId: string;
 }): Promise<{ verified: boolean; data?: unknown }> {
   const response = await postWebsiteJson('/api/razorpay/verify', payload);
-  const data = (await response.json().catch(() => ({}))) as { verified?: boolean; data?: unknown; error?: string };
+  const data = (await response.json().catch(() => ({}))) as {
+    verified?: boolean;
+    data?: unknown;
+    error?: string;
+    detail?: string;
+    message?: string;
+  };
   if (!response.ok || !data.verified) {
-    throw new Error(data.error || 'Payment verification failed.');
+    throw new Error(data.error || data.detail || data.message || 'Payment verification failed.');
   }
   return { verified: true, data: data.data };
 }
@@ -1129,11 +1299,16 @@ export async function checkAuthAvailabilityAPI(payload: {
   phone?: string;
 }): Promise<{ available: boolean; field?: 'email' | 'phone'; error?: string; fallbackNeeded?: boolean }> {
   try {
-    const res = await fetch(`${WEBSITE_BASE_URL}/api/auth/check-availability`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/check-availability`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      15000,
+      'Availability check timed out. Please try again.',
+    );
     const data = (await res.json().catch(() => ({}))) as {
       available?: boolean;
       field?: 'email' | 'phone';
@@ -1158,13 +1333,18 @@ export async function checkAuthAvailabilityAPI(payload: {
 export async function loginWithTrustedDeviceAPI(payload: {
   phoneNumber: string;
   deviceToken: string;
-}): Promise<{ success: boolean; customToken?: string; clearToken?: boolean }> {
+}): Promise<{ success: boolean; customToken?: string; clearToken?: boolean; error?: string }> {
   try {
-    const res = await fetch(`${WEBSITE_BASE_URL}/api/auth/trusted-device/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/trusted-device/login`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      15000,
+      'Trusted device sign-in timed out.',
+    );
     const data = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       customToken?: string;
@@ -1175,8 +1355,11 @@ export async function loginWithTrustedDeviceAPI(payload: {
       customToken: data.customToken,
       clearToken: Boolean(data.clearToken),
     };
-  } catch {
-    return { success: false };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error && err.name === 'TimeoutError' ? err.message : undefined,
+    };
   }
 }
 
@@ -1184,10 +1367,14 @@ export async function issueTrustedDeviceAPI(): Promise<string | null> {
   try {
     const token = await auth.currentUser?.getIdToken(false);
     if (!token) return null;
-    const res = await fetch(`${WEBSITE_BASE_URL}/api/auth/trusted-device/issue`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/trusted-device/issue`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      15000,
+    );
     if (!res.ok) return null;
     const data = (await res.json().catch(() => ({}))) as {
       success?: boolean;
@@ -1207,11 +1394,23 @@ export async function recordAuthLogAPI(payload: {
   action: 'login' | 'signup';
   method: 'password' | 'google' | 'apple' | 'phone';
 }): Promise<void> {
-  await fetch(`${WEBSITE_BASE_URL}/api/auth/log`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).catch(() => {});
+  await fetchWithTimeout(
+    `${WEBSITE_BASE_URL}/api/auth/log`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    15000,
+  ).catch(() => {});
+}
+
+function extractAuthError(data: Record<string, unknown>): string | undefined {
+  for (const key of ['error', 'detail', 'message'] as const) {
+    const val = data[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return undefined;
 }
 
 export async function sendEmailOtpAPI(payload: {
@@ -1220,23 +1419,34 @@ export async function sendEmailOtpAPI(payload: {
   purpose?: 'signup';
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const res = await fetch(`${WEBSITE_BASE_URL}/api/auth/email-otp/send`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, purpose: payload.purpose || 'signup' }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: string };
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/email-otp/send`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, purpose: payload.purpose || 'signup' }),
+      },
+      15000,
+      'Email verification request timed out. Please try again.',
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok || !data.success) {
+      const apiErr = extractAuthError(data);
       return {
         success: false,
         error:
           res.status === 404
             ? 'Email OTP service is not deployed on prepassist.in yet (404).'
-            : data.error || `Failed to send email verification code (${res.status}).`,
+            : res.status === 429
+              ? apiErr || 'Too many verification attempts. Please wait a moment and try again.'
+              : apiErr || `Failed to send email verification code (${res.status}).`,
       };
     }
     return { success: true };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
     return { success: false, error: 'Unable to reach email verification service.' };
   }
 }
@@ -1246,21 +1456,35 @@ export async function verifyEmailOtpAPI(payload: {
   otp: string;
 }): Promise<{ success: boolean; verificationToken?: string; error?: string }> {
   try {
-    const res = await fetch(`${WEBSITE_BASE_URL}/api/auth/email-otp/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/email-otp/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      15000,
+      'Email verification timed out. Please try again.',
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & {
       success?: boolean;
       verificationToken?: string;
-      error?: string;
     };
     if (!res.ok || !data.success || !data.verificationToken) {
-      return { success: false, error: data.error || 'Incorrect email verification code.' };
+      const apiErr = extractAuthError(data);
+      const fallbackErr =
+        res.status === 429
+          ? 'Too many incorrect attempts. Please wait a moment and try again.'
+          : res.status >= 500
+            ? 'Email verification service is temporarily unavailable. Please try again.'
+            : 'Incorrect email verification code.';
+      return { success: false, error: apiErr || fallbackErr };
     }
     return { success: true, verificationToken: data.verificationToken };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
     return { success: false, error: 'Email verification request failed.' };
   }
 }
@@ -1273,36 +1497,48 @@ export async function completeSignupAPI(payload: {
   city?: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const token = await auth.currentUser?.getIdToken(false);
-    if (!token) return { success: false, error: 'Missing session token.' };
-    const res = await fetch(`${WEBSITE_BASE_URL}/api/auth/complete-signup`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: string };
-    return { success: Boolean(res.ok && data.success), error: data.error };
-  } catch {
+    const send = async (forceRefresh: boolean): Promise<Response | null> => {
+      const token = await auth.currentUser?.getIdToken(forceRefresh);
+      if (!token) return null;
+      return fetchWithTimeout(
+        `${WEBSITE_BASE_URL}/api/auth/complete-signup`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        },
+        15000,
+        'Signup finalization timed out. Please try again.',
+      );
+    };
+    let res = await send(false);
+    if (!res) return { success: false, error: 'Missing session token.' };
+    if (res.status === 401 && auth.currentUser) {
+      res = (await send(true)) ?? res;
+    }
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & { success?: boolean };
+    const apiErr = extractAuthError(data);
+    return {
+      success: Boolean(res.ok && data.success),
+      error: apiErr || (!res.ok ? `Could not finalize signup on server (${res.status}).` : undefined),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
     return { success: false, error: 'Could not finalize signup on server.' };
   }
 }
 
 export async function checkExtractorHealthAPI(): Promise<{ ok: boolean; latencyMs: number }> {
   const start = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(`${API_BASE_URL}/health`, {
-      method: 'GET',
-      signal: controller.signal as unknown as RequestInit['signal'],
-    });
+    const res = await fetchWithTimeout(`${API_BASE_URL}/health`, { method: 'GET' }, 8000);
     return { ok: res.ok, latencyMs: Math.max(1, Date.now() - start) };
   } catch {
     return { ok: false, latencyMs: Math.max(1, Date.now() - start) };
-  } finally {
-    clearTimeout(timer);
   }
 }
