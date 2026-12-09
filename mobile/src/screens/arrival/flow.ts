@@ -827,6 +827,8 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
         toast(`Verification code sent to ${e164Phone}`, 'mail');
       } catch (err) {
         toast(toFriendlyError(err, 'Failed to send SMS verification code.'), 'x');
+      } finally {
+        setS(s => ({ authSigning: Math.max(0, s.authSigning - 1) }));
       }
       return;
     }
