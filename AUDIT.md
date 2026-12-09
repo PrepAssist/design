@@ -86,3 +86,8 @@
 | Tab Switch Jank: `CURRENT` (10x) | 5 / 7 janky (71.43%), 99th pct 32ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`) |
 | Tab Switch Jank: `MENU` (10x) | 2 / 2 janky (100%), 99th pct 48ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`, `> 32ms`) |
 | Tab Switch Jank: `PROFILE` (10x) | 1 / 1 janky (100%), 99th pct 48ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`, `> 32ms`) |
+
+---
+
+## iOS Build Machine Setup Note
+- Before running `cd ios && pod install`, run `bash node_modules/react-native-audio-api/scripts/download-prebuilt-binaries.sh ios` so `libogg.xcframework` and `libopus.xcframework` are present for `RNAudioAPI`.
