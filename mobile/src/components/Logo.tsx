@@ -1,31 +1,29 @@
-// Source: PrepAssist.html L5105-L5105 (<symbol id="logo">)
-// `<svg viewBox="0 0 24 24"><use href="#logo"/></svg>`: the three-path mark. Its size comes from the
-// rule of the element it sits in (.wordmark svg, .pl-logo svg, .me-flogo svg …), passed as `size`.
+// The official PrepAssist hexagon mark (src/assets/brand-mark.png), used everywhere the in-app logo appears.
 import React from 'react';
-import type { StyleProp, ViewStyle } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
-import { ICONS } from '../icons/iconPaths.generated';
+import { Image } from 'react-native';
+import type { ImageStyle, StyleProp } from 'react-native';
 
 export interface LogoProps {
   size: number;
-  style?: StyleProp<ViewStyle>;
+  style?: StyleProp<ImageStyle>;
   testID?: string;
 }
 
-export function Logo({ size, style, testID }: LogoProps): React.JSX.Element {
-  const def = ICONS.logo;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const MARK = require('../assets/brand-mark.png');
+
+const MemoLogo = React.memo(function LogoImpl({ size, style, testID }: LogoProps): React.JSX.Element {
   return (
-    <Svg width={size} height={size} viewBox={def.viewBox ?? '0 0 24 24'} style={style} testID={testID}>
-      {def.shapes.map((s, i) => (
-        <Path
-          key={i}
-          d={s.attrs.d}
-          fill={s.attrs.fill ?? '#000'}
-          stroke={s.attrs.stroke ?? 'none'}
-          strokeWidth={s.attrs.strokeWidth === undefined ? undefined : Number(s.attrs.strokeWidth)}
-          strokeLinejoin={s.attrs.strokeLinejoin as 'round' | undefined}
-        />
-      ))}
-    </Svg>
+    <Image
+      source={MARK}
+      style={[{ width: size, height: size }, style]}
+      resizeMode="contain"
+      accessibilityIgnoresInvertColors
+      testID={testID}
+    />
   );
+});
+
+export function Logo(props: LogoProps): React.JSX.Element {
+  return <MemoLogo {...props} />;
 }
