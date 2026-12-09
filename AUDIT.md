@@ -64,3 +64,14 @@
 - **iOS Entitlements & Plist (Verified)**: `PrepAssist.entitlements` has `aps-environment` (`development`; Xcode sets `production` automatically on App Store/TestFlight export) and `com.apple.developer.applesignin`; `Info.plist` has `UIBackgroundModes` (`remote-notification`) and `CFBundleURLSchemes` (`com.googleusercontent.apps.848376794933-mi9qaheeafnn35c1rcb8dbl91fatcha1`, matching `GoogleService-Info.plist` `REVERSED_CLIENT_ID`); `PRODUCT_BUNDLE_IDENTIFIER` is `com.prepassist.mobile`.
 - **SMS Region Policy**: Firebase Auth SMS region allowlist / billing for India (`+91`).
 - **Payments Policy (CRITICAL)**: Digital credits/subscriptions must use Google Play Billing / Apple IAP; Razorpay for digital goods risks store rejection. Confirm per-platform payment gating before submission.
+
+---
+
+## Android Release Device Test Results (`Pixel_8`, `com.prepassist.mobile`, `versionCode 30`)
+
+| Test | Measured Value | Status | Evidence |
+|---|---|---|---|
+| Cold Start (5 launches) | 154ms, 126ms, 136ms, 119ms, 158ms | PASS | `am start -W` (`< 2000ms`), `cold_5.png` |
+| Monkey Stability (2,000 events) | 2,000 events injected, 0 crashes, 0 ANRs | PASS | `adb shell monkey ... 2000` |
+| Frame Jank (`gfxinfo`) | 90 / 2010 janky frames (4.48%), 99th pct 40ms | PASS (<10% jank) | `dumpsys gfxinfo com.prepassist.mobile` |
+| Logcat (`FATAL`/`ANR`/`Unhandled`) | 0 errors | PASS | `/tmp/pa_log.txt` |
