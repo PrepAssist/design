@@ -75,3 +75,14 @@
 | Monkey Stability (2,000 events) | 2,000 events injected, 0 crashes, 0 ANRs | PASS | `adb shell monkey ... 2000` |
 | Frame Jank (`gfxinfo`) | 90 / 2010 janky frames (4.48%), 99th pct 40ms | PASS (<10% jank) | `dumpsys gfxinfo com.prepassist.mobile` |
 | Logcat (`FATAL`/`ANR`/`Unhandled`) | 0 errors | PASS | `/tmp/pa_log.txt` |
+
+### Logged-In Cold Start & Per-Tab Jank (`Pixel_8`, `com.prepassist.mobile`, `versionCode 30`)
+
+| Test | Measured Value | Status | Evidence |
+|---|---|---|---|
+| Logged-In Cold Start (0.5s / 1.0s / 2.0s) | Splash screen visible at 0.5s, 1.0s, and 2.0s (`TotalTime: 179ms`) | **FAIL** | `cold_05s.png`, `cold_10s.png`, `cold_20s.png` (`auth.currentUser` is `null` synchronously) |
+| Tab Switch Jank: `LEARN` (10x) | 4 / 22 janky (18.18%), 99th pct 121ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`, `> 32ms`) |
+| Tab Switch Jank: `PRACTICE` (10x) | 3 / 3 janky (100%), 99th pct 48ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`, `> 32ms`) |
+| Tab Switch Jank: `CURRENT` (10x) | 5 / 7 janky (71.43%), 99th pct 32ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`) |
+| Tab Switch Jank: `MENU` (10x) | 2 / 2 janky (100%), 99th pct 48ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`, `> 32ms`) |
+| Tab Switch Jank: `PROFILE` (10x) | 1 / 1 janky (100%), 99th pct 48ms | **FAIL** | `dumpsys gfxinfo` (`> 10%`, `> 32ms`) |
