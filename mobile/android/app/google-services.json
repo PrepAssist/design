@@ -75,6 +75,14 @@
           }
         },
         {
+          "client_id": "848376794933-htfarn8r3fi8r1ucd5iuqkbctp0ajg7s.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.prepassist.mobile",
+            "certificate_hash": "62ed02ea29d02c3d70468ba73d9c70141a0c6132"
+          }
+        },
+        {
           "client_id": "848376794933-iip3bvgi7qcm7pavdh53stqeunht7sto.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
