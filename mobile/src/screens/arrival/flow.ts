@@ -222,7 +222,7 @@ export async function sendPhoneVerificationCode(e164Phone: string, forceResend =
   if (!hasNativeModule('RNFBAuthModule')) {
     throw new Error('Mobile OTP sign-in requires rebuilding the native app binary, or sign in with email.');
   }
-  return withAuthTimeout(sendPhoneVerificationCodeInner(e164Phone, forceResend), 'Phone OTP request', 20_000);
+  return withAuthTimeout(sendPhoneVerificationCodeInner(e164Phone, forceResend), 'Phone OTP request', 60_000);
 }
 
 async function sendPhoneVerificationCodeInner(e164Phone: string, forceResend = false): Promise<string> {
