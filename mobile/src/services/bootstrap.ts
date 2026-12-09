@@ -19,7 +19,7 @@ import { hasNativeModule } from './nativeAvailability';
 import safeStorage from './safeStorage';
 import { cacheManager } from './cacheManager';
 import { getS, setS, useStore } from '../store';
-import { closeSheet, go, openSheet, setPlanTheme, toast } from '../navigation/nav';
+import { closeSheet, go, setPlanTheme, toast } from '../navigation/nav';
 import type { Me, Payment } from '../store/slices/account';
 import { FOLDERS as CORE_FOLDERS } from '../data/tracker';
 import {
@@ -1159,9 +1159,6 @@ function attachUserListeners(uid: string): void {
           signupPhoneVerified: Boolean(auth.currentUser?.phoneNumber),
         });
       }
-      if (profileIncomplete && sAfterSnap.stage === 'app' && sAfterSnap.sheet.key !== 'account') {
-        openSheet('account');
-      }
       setShareProfileResolved(true);
       notifyLiveHydration();
     },
@@ -1543,9 +1540,9 @@ export function startBootstrap(): () => void {
       safeStorage
         .setJson('pa:lastSession', {
           uid: currentUser.uid,
-          name: String(currentUser.displayName || getS().me.name || '').trim(),
-          first: String(currentUser.displayName || getS().me.first || '').trim().split(/\s+/)[0] || '',
-          email: currentUser.email || getS().me.email || '',
+          name: String(currentUser.displayName || '').trim(),
+          first: String(currentUser.displayName || '').trim().split(/\s+/)[0] || '',
+          email: currentUser.email || '',
           plan: getS().me.plan,
           credits: getS().me.credits,
           vault: getS().me.vault,
