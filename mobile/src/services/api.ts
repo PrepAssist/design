@@ -1665,6 +1665,50 @@ export async function precheckEmailAPI(email: string): Promise<{
   }
 }
 
+export async function revokeTrustedDevicesAPI(): Promise<{ success: boolean }> {
+  try {
+    const token = await auth.currentUser?.getIdToken(false);
+    if (!token) return { success: false };
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/trusted-device/revoke`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      8000,
+    );
+    return { success: res.ok };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function deleteAccountAPI(): Promise<{ success: boolean; error?: string }> {
+  try {
+    const token = await auth.currentUser?.getIdToken(true);
+    if (!token) return { success: false, error: 'Missing session token.' };
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/delete-account`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      15000,
+      'Account deletion timed out. Please try again.',
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & { success?: boolean };
+    return {
+      success: Boolean(res.ok && data.success),
+      error: extractAuthError(data) || (!res.ok ? `Could not delete account (${res.status}).` : undefined),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
+    return { success: false, error: 'Could not delete account on server.' };
+  }
+}
+
 export async function checkExtractorHealthAPI(): Promise<{ ok: boolean; latencyMs: number }> {
   const start = Date.now();
   try {
