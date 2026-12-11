@@ -64,118 +64,16 @@ function Personal(): React.JSX.Element {
   const edit = useStore(st => st.me.edit);
   const name = useStore(st => st.user.name);
   const phone = useStore(st => st.me.phone);
-  const email = useStore(st => st.user.email);
+  const city = useStore(st => st.me.city) || '';
   const optional = useStore(st => st.optional);
   const [n, setN] = useState(name);
-  const [ph, setPh] = useState(phone);
-  const [em, setEm] = useState(email);
-  const [otpStep, setOtpStep] = useState<'none' | 'phone' | 'email'>('none');
-  const [otpCode, setOtpCode] = useState('');
-  const [verId, setVerId] = useState('');
-  const [otpBusy, setOtpBusy] = useState(false);
-  const phoneRef = useRef<TextInputInstance>(null);
-  const emailRef = useRef<TextInputInstance>(null);
-  const live = isLiveSession() && !isDemoHarnessMode();
-  const normDigits = (v: string) => v.replace(/\D/g, '').slice(-10);
+  const [ct, setCt] = useState(city);
+  const cityRef = useRef<TextInputInstance>(null);
 
   if (edit) {
-    const verifyAndSaveOtp = async () => {
+    const save = () => {
       dismissKeyboard();
-      const code = otpCode.trim();
-      if (!/^\d{6}$/.test(code)) {
-        toast('Please enter the 6-digit verification code.', 'x');
-        return;
-      }
-      if (otpBusy) return;
-      setOtpBusy(true);
-      try {
-        const uid = getCurrentUid();
-        if (otpStep === 'phone') {
-          if (!auth.currentUser) throw new Error('Please sign in again.');
-          const cred = PhoneAuthProvider.credential(verId, code);
-          await updatePhoneNumber(auth.currentUser, cred);
-          const clean = normDigits(ph);
-          if (uid) {
-            await setDoc(doc(db, 'users', uid), { phone: clean, phoneVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
-          }
-          act('acSave', undefined, { name: n, phone: clean });
-          toast('Phone number verified and updated.', 'check');
-        } else if (otpStep === 'email') {
-          const cleanEmail = em.trim().toLowerCase();
-          const res = await verifyEmailOtpAPI({ email: cleanEmail, otp: code });
-          if (!res.success) {
-            toast(res.error || 'Invalid email verification code.', 'x');
-            return;
-          }
-          if (uid) {
-            await setDoc(doc(db, 'users', uid), { email: cleanEmail, emailVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
-          }
-          setS(st => ({ user: { ...st.user, email: cleanEmail } }));
-          act('acSave', undefined, { name: n, phone: normDigits(ph) || phone });
-          toast('Email verified and updated.', 'check');
-        }
-        setOtpStep('none');
-        setOtpCode('');
-        setVerId('');
-      } catch (err) {
-        toast(toFriendlyError(err, 'Verification failed. Please try again.'), 'x');
-      } finally {
-        setOtpBusy(false);
-      }
-    };
-
-    const save = async () => {
-      dismissKeyboard();
-      if (otpBusy) return;
-      const newDigits = normDigits(ph);
-      const oldDigits = normDigits(phone);
-      const newEmail = em.trim().toLowerCase();
-      const oldEmail = email.trim().toLowerCase();
-
-      if (live && newDigits && newDigits !== oldDigits) {
-        if (newDigits.length !== 10) {
-          toast('Enter a valid 10-digit mobile number.', 'x');
-          return;
-        }
-        setOtpBusy(true);
-        try {
-          const id = await sendPhoneVerificationCode(`+91${newDigits}`, true);
-          setVerId(id);
-          setOtpCode('');
-          setOtpStep('phone');
-          toast(`OTP sent to +91${newDigits}`, 'mail');
-        } catch (err) {
-          toast(toFriendlyError(err, 'Failed to send phone OTP.'), 'x');
-        } finally {
-          setOtpBusy(false);
-        }
-        return;
-      }
-
-      if (live && newEmail && newEmail !== oldEmail) {
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-          toast('Enter a valid email address.', 'x');
-          return;
-        }
-        setOtpBusy(true);
-        try {
-          const res = await sendEmailOtpAPI({ email: newEmail, fullName: n.trim() || name || 'Aspirant' });
-          if (!res.success) {
-            toast(res.error || 'Failed to send email OTP.', 'x');
-            return;
-          }
-          setOtpCode('');
-          setOtpStep('email');
-          toast(`OTP sent to ${newEmail}`, 'mail');
-        } catch (err) {
-          toast(toFriendlyError(err, 'Failed to send email OTP.'), 'x');
-        } finally {
-          setOtpBusy(false);
-        }
-        return;
-      }
-
-      act('acSave', undefined, { name: n, phone: newDigits || phone });
+      act('acSave', undefined, { name: n, phone, city: ct });
     };
     return (
       <View style={s.sec}>
@@ -186,8 +84,6 @@ function Personal(): React.JSX.Element {
             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
             onPress={() => {
               dismissKeyboard();
-              setOtpStep('none');
-              setOtpCode('');
               act('acCancel');
             }}
             testID="account.cancel"
@@ -202,111 +98,31 @@ function Personal(): React.JSX.Element {
           radius={12}
           style={s.fl}
           returnKeyType="next"
-          onSubmitEditing={() => phoneRef.current?.focus()}
+          onSubmitEditing={() => cityRef.current?.focus()}
           testID="account.name"
         />
         <Field
-          {...({ ref: phoneRef } as object)}
-          label="Phone (+91)"
-          value={ph}
-          onChangeText={setPh}
+          {...({ ref: cityRef } as object)}
+          label="City"
+          value={ct}
+          onChangeText={setCt}
           radius={12}
           style={s.fl}
-          inputMode="tel"
-          returnKeyType="next"
-          onSubmitEditing={() => emailRef.current?.focus()}
-          testID="account.phone"
-        />
-        {otpStep === 'phone' ? (
-          <>
-            <Txt style={{ fontSize: 12, color: '#1B8AD3', marginBottom: 6, fontWeight: '600' }}>
-              {`Enter the 6-digit OTP sent to +91 ${normDigits(ph)}`}
-            </Txt>
-            <Field
-              label="6-digit Phone OTP"
-              value={otpCode}
-              onChangeText={setOtpCode}
-              radius={12}
-              style={s.fl}
-              inputMode="numeric"
-              maxLength={6}
-              returnKeyType="done"
-              onSubmitEditing={verifyAndSaveOtp}
-              testID="account.otp"
-            />
-            <Pressable
-              style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
-              onPress={verifyAndSaveOtp}
-              disabled={otpBusy}
-              testID="account.verifyOtp"
-            >
-              <Icon name="check" size={16} color="#fff" />
-              <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Verifying…' : 'Verify & Save Phone'}</Txt>
-            </Pressable>
-          </>
-        ) : null}
-        <Field
-          {...({ ref: emailRef } as object)}
-          label="Email"
-          value={em}
-          onChangeText={setEm}
-          radius={12}
-          style={s.fl}
-          inputMode="email"
-          autoCapitalize="none"
           returnKeyType="done"
           onSubmitEditing={save}
-          testID="account.email"
+          testID="account.city"
         />
-        {otpStep === 'email' ? (
-          <>
-            <Txt style={{ fontSize: 12, color: '#1B8AD3', marginBottom: 6, fontWeight: '600' }}>
-              {`Enter the 6-digit OTP sent to ${em.trim().toLowerCase()}`}
-            </Txt>
-            <Field
-              label="6-digit Email OTP"
-              value={otpCode}
-              onChangeText={setOtpCode}
-              radius={12}
-              style={s.fl}
-              inputMode="numeric"
-              maxLength={6}
-              returnKeyType="done"
-              onSubmitEditing={verifyAndSaveOtp}
-              testID="account.otp"
-            />
-            <Pressable
-              style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
-              onPress={verifyAndSaveOtp}
-              disabled={otpBusy}
-              testID="account.verifyOtp"
-            >
-              <Icon name="check" size={16} color="#fff" />
-              <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Verifying…' : 'Verify & Save Email'}</Txt>
-            </Pressable>
-          </>
-        ) : null}
-        {otpStep === 'none' ? (
-          <Pressable
-            style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
-            onPress={save}
-            disabled={otpBusy}
-            testID="account.save"
-          >
-            <Icon name="check" size={16} color="#fff" />
-            <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Sending OTP…' : 'Save changes'}</Txt>
-          </Pressable>
-        ) : null}
+        <Pressable style={[s.wide, s.save]} onPress={save} testID="account.save">
+          <Icon name="check" size={16} color="#fff" />
+          <Txt style={[s.wideT, s.whiteText]}>Save changes</Txt>
+        </Pressable>
       </View>
     );
   }
   const demo = !isLiveSession() || isDemoHarnessMode();
-  const phoneMissing = live && normDigits(phone).length < 10;
-  const emailMissing = live && (!email || !email.includes('@'));
   const kv: [string, string][] = [
     ['Full name', name || (demo ? 'Aspirant' : '—')],
-    ['Phone', phone ? (phone.startsWith('+') ? phone : '+91 ' + phone) : phoneMissing ? 'Pending verification' : '—'],
-    ['Email', email || (emailMissing ? 'Pending verification' : '—')],
+    ['City', city || (demo ? 'New Delhi' : '—')],
     ['Target', demo ? 'UPSC CSE 2027 · IAS' : 'UPSC CSE'],
     ['Optional', optional || (demo ? 'Sociology' : 'Not selected')],
   ];
@@ -320,10 +136,7 @@ function Personal(): React.JSX.Element {
           onPress={() => {
             dismissKeyboard();
             setN(name);
-            setPh(phone);
-            setEm(email);
-            setOtpStep('none');
-            setOtpCode('');
+            setCt(city);
             act('acEdit');
           }}
           testID="account.edit"
@@ -409,6 +222,105 @@ function AccountScreen(): React.JSX.Element {
   const live = isLiveSession() && !isDemoHarnessMode();
   const hasEmail = !live || (Boolean(email) && email.includes('@'));
   const hasPhone = !live || phone.replace(/\D/g, '').length >= 10;
+  const [changeKind, setChangeKind] = useState<'phone' | 'email' | null>(null);
+  const [changeVal, setChangeVal] = useState('');
+  const [changeOtp, setChangeOtp] = useState('');
+  const [changeSent, setChangeSent] = useState(false);
+  const [changeVerId, setChangeVerId] = useState('');
+  const [changeBusy, setChangeBusy] = useState(false);
+
+  const openChangeModal = (kind: 'phone' | 'email') => {
+    dismissKeyboard();
+    setChangeKind(kind);
+    setChangeVal(kind === 'phone' ? phone.replace(/\D/g, '').slice(-10) : email);
+    setChangeOtp('');
+    setChangeSent(false);
+    setChangeVerId('');
+  };
+
+  const sendChangeOtp = async () => {
+    dismissKeyboard();
+    if (changeBusy || !changeKind) return;
+    if (changeKind === 'phone') {
+      const digits = changeVal.replace(/\D/g, '').slice(-10);
+      if (digits.length !== 10) {
+        toast('Enter a valid 10-digit mobile number.', 'x');
+        return;
+      }
+      setChangeBusy(true);
+      try {
+        const id = await sendPhoneVerificationCode(`+91${digits}`, true);
+        setChangeVerId(id);
+        setChangeSent(true);
+        toast(`OTP sent to +91${digits}`, 'mail');
+      } catch (err) {
+        toast(toFriendlyError(err, 'Failed to send phone OTP.'), 'x');
+      } finally {
+        setChangeBusy(false);
+      }
+    } else {
+      const cleanEmail = changeVal.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        toast('Enter a valid email address.', 'x');
+        return;
+      }
+      setChangeBusy(true);
+      try {
+        const res = await sendEmailOtpAPI({ email: cleanEmail, fullName: name || 'Aspirant' });
+        if (!res.success) {
+          toast(res.error || 'Failed to send email OTP.', 'x');
+          return;
+        }
+        setChangeSent(true);
+        toast(`OTP sent to ${cleanEmail}`, 'mail');
+      } catch (err) {
+        toast(toFriendlyError(err, 'Failed to send email OTP.'), 'x');
+      } finally {
+        setChangeBusy(false);
+      }
+    }
+  };
+
+  const verifyChangeOtp = async () => {
+    dismissKeyboard();
+    if (changeBusy || !changeKind) return;
+    const code = changeOtp.trim();
+    if (!/^\d{6}$/.test(code)) {
+      toast('Please enter the 6-digit verification code.', 'x');
+      return;
+    }
+    setChangeBusy(true);
+    try {
+      const uid = getCurrentUid();
+      if (changeKind === 'phone') {
+        if (!auth.currentUser) throw new Error('Please sign in again.');
+        await updatePhoneNumber(auth.currentUser, PhoneAuthProvider.credential(changeVerId, code));
+        const digits = changeVal.replace(/\D/g, '').slice(-10);
+        if (uid) {
+          await setDoc(doc(db, 'users', uid), { phone: digits, phoneVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+        }
+        setS(st => ({ me: { ...st.me, phone: digits } }));
+        toast('Phone number verified and updated.', 'check');
+      } else {
+        const cleanEmail = changeVal.trim().toLowerCase();
+        const res = await verifyEmailOtpAPI({ email: cleanEmail, otp: code });
+        if (!res.success) {
+          toast(res.error || 'Invalid email verification code.', 'x');
+          return;
+        }
+        if (uid) {
+          await setDoc(doc(db, 'users', uid), { email: cleanEmail, emailVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+        }
+        setS(st => ({ user: { ...st.user, email: cleanEmail } }));
+        toast('Email verified and updated.', 'check');
+      }
+      setChangeKind(null);
+    } catch (err) {
+      toast(toFriendlyError(err, 'Verification failed. Please try again.'), 'x');
+    } finally {
+      setChangeBusy(false);
+    }
+  };
   const hasOtherTop = useStore(
     st => st.stack.length > 0 && st.stack[st.stack.length - 1]?.id !== 'account',
   );
@@ -490,19 +402,86 @@ function AccountScreen(): React.JSX.Element {
           ri="g"
           icon="mail"
           title={email || 'Not linked'}
-          sub={hasEmail ? 'Used for sign-in and receipts' : 'Tap Edit above to verify your email'}
+          sub={hasEmail ? 'Used for sign-in and receipts' : 'Tap Verify to link your email'}
           first
-          after={hasEmail ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
+          after={
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {hasEmail ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
+              {live ? (
+                <Pressable style={s.lnk} onPress={() => openChangeModal('email')} testID="account.changeEmail">
+                  <Txt style={s.lnkT}>{hasEmail ? 'Change' : 'Verify'}</Txt>
+                </Pressable>
+              ) : null}
+            </View>
+          }
         />
         <Row
           ri="b"
           icon="phone"
           title={phone ? (phone.startsWith('+') ? phone : '+91 ' + phone) : 'Not linked'}
-          sub={hasPhone ? 'Used for OTP sign-in and alerts' : 'Tap Edit above to verify your mobile'}
+          sub={hasPhone ? 'Used for OTP sign-in and alerts' : 'Tap Verify to link your mobile'}
           first={false}
-          after={hasPhone ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
+          after={
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {hasPhone ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
+              {live ? (
+                <Pressable style={s.lnk} onPress={() => openChangeModal('phone')} testID="account.changePhone">
+                  <Txt style={s.lnkT}>{hasPhone ? 'Change' : 'Verify'}</Txt>
+                </Pressable>
+              ) : null}
+            </View>
+          }
         />
       </View>
+      {changeKind !== null ? (
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'center', padding: 20, zIndex: 50 }]}>
+          <View style={{ backgroundColor: '#fff', borderRadius: 18, padding: 18 }}>
+            <View style={s.sh}>
+              <Txt style={ME.h6}>{changeKind === 'phone' ? 'Change Phone Number' : 'Change Email'}</Txt>
+              <Pressable onPress={() => setChangeKind(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <Txt style={s.lnkT}>Cancel</Txt>
+              </Pressable>
+            </View>
+            <Field
+              label={changeKind === 'phone' ? 'New Phone (+91)' : 'New Email'}
+              value={changeVal}
+              onChangeText={t => {
+                setChangeVal(t);
+                setChangeSent(false);
+              }}
+              radius={12}
+              style={s.fl}
+              inputMode={changeKind === 'phone' ? 'tel' : 'email'}
+              autoCapitalize="none"
+            />
+            {changeSent ? (
+              <>
+                <Txt style={{ fontSize: 12, color: '#1B8AD3', marginBottom: 6, fontWeight: '600' }}>
+                  {`Enter the 6-digit OTP sent to ${changeKind === 'phone' ? `+91 ${changeVal.replace(/\D/g, '').slice(-10)}` : changeVal.trim().toLowerCase()}`}
+                </Txt>
+                <Field
+                  label="6-digit OTP"
+                  value={changeOtp}
+                  onChangeText={setChangeOtp}
+                  radius={12}
+                  style={s.fl}
+                  inputMode="numeric"
+                  maxLength={6}
+                />
+                <Pressable style={[s.wide, s.save, changeBusy && { opacity: 0.6 }]} onPress={verifyChangeOtp} disabled={changeBusy}>
+                  <Icon name="check" size={16} color="#fff" />
+                  <Txt style={[s.wideT, s.whiteText]}>{changeBusy ? 'Verifying…' : 'Verify & Save'}</Txt>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable style={[s.wide, s.save, changeBusy && { opacity: 0.6 }]} onPress={sendChangeOtp} disabled={changeBusy}>
+                <Icon name="mail" size={16} color="#fff" />
+                <Txt style={[s.wideT, s.whiteText]}>{changeBusy ? 'Sending OTP…' : 'Send OTP'}</Txt>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      ) : null}
       <View style={s.sec}>
         <Txt style={[ME.h6, s.h6]}>Security</Txt>
         <Row
