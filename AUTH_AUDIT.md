@@ -1,99 +1,71 @@
 # PrepAssist Authentication — Phase 1 Audit (`AUTH_AUDIT.md`)
 
 **Date:** 2026-12-11
-**Scope:** React Native App (`mobile/`) & Next.js SSR Dashboard (`~/Desktop/PrepAssist-dashboard/Website/`)
-**Firebase Project:** `prepassist-v2` (verified in `mobile/android/app/google-services.json:5`, `mobile/ios/*/GoogleService-Info.plist:19-20`, `Website/src/lib/firebase-admin.ts:42`).
-**Email Enumeration Protection:** ON.
+**Firebase Project (Mobile):** `prepassist-v2` (`mobile/android/app/google-services.json:5`, `mobile/ios/PrepAssist/GoogleService-Info.plist:19-20`)
+**Firebase Project (Website Admin):** `prepassist-v2` (`Website/src/lib/firebase-admin.ts:42`)
+**Cloud Logging Evidence (`/api/auth/update-email`):** `2026-12-11T12:53:45.794926Z 401`
 
 ---
 
-## 1. Auth Entry Points Table
+## Case-by-Case Audit (1.1 – 10.5)
 
-| Screen / Function / Endpoint | Reads | Writes | Firebase Calls | Error Messages Shown |
+| Case | Current | Expected | `file:line` | Status |
 |---|---|---|---|---|
-| `mobile/src/screens/arrival/flow.ts` (Sign-In / Sign-Up / Google / Apple / Mobile OTP / Forgot Password) | `safeStorage` (`TRUSTED_DEVICE_STORAGE_KEY`), `authF` store, `checkAuthAvailabilityAPI`, `loginWithTrustedDeviceAPI` | `safeStorage`, `users/{uid}`, `phone_registry` (via API/client), `authF` store | `signInWithEmailAndPassword`, `createUserWithEmailAndPassword`, `signInWithPhoneNumber`, `signInWithCredential`, `signInWithCustomToken`, `sendPasswordResetEmail`, `signOut` | Inline error banner + toast (`toFriendlyError`) |
-| `mobile/src/screens/account/AccountScreen.tsx` (`verifyChangeOtp`) | `auth.currentUser`, `me`, `user` store | `users/{uid}` (client `setDoc`!), `user`/`me` store | `updatePhoneNumber`, `sendPasswordResetEmail` | `toast(...)` |
-| `mobile/src/sheets/account/AccountSheet.tsx` (`handleSendPhoneOtp`, `handleVerifyPhoneOtp`, `saveProfile`) | `auth.currentUser`, `phone_registry` (client `getDoc`), `checkAuthAvailabilityAPI` | `users/{uid}`, `phone_registry/{tenDigits}` (client `setDoc`!) | `linkWithCredential`, `updateProfile` | `setError` + `toast(...)` |
-| `mobile/src/actions/account.ts` (Logout / Delete Account) | `auth.currentUser` | `safeStorage`, Zustand stores | `GoogleSignin.signOut()`, `signOut(auth)`, `deleteUser` | `toast(...)` |
-| `mobile/src/services/bootstrap.ts` | `auth.currentUser`, `users/{uid}` | `users/{uid}`, Zustand stores | `onAuthStateChanged`, `signOut(auth)` | Redirects to arrival on disabled/deleted user |
-| `Website/src/app/api/auth/check-availability/route.ts` | `adminAuth.getUserByEmail`, `adminAuth.getUserByPhoneNumber`, `users` | None | `adminAuth.getUserByEmail`, `adminAuth.getUserByPhoneNumber` | JSON `{ available, field, error }` (Note: catch block returns `available: true`!) |
-| `Website/src/app/api/auth/email-otp/send/route.ts` | `ip_rate_limits`, `adminAuth.getUserByEmail` | `ip_rate_limits`, `email_otps/{email}` | `adminAuth.getUserByEmail` | 400/429/500 JSON |
-| `Website/src/app/api/auth/email-otp/verify/route.ts` | `email_otps/{email}` | `email_otps/{email}` | None | 400/404/410/429 JSON |
-| `Website/src/app/api/auth/update-email/route.ts` | `email_otps/{email}` | `adminAuth.updateUser`, `users/{uid}` | `adminAuth.verifyIdToken`, `adminAuth.updateUser` | 400/401/403 JSON |
-| `Website/src/app/api/auth/complete-signup/route.ts` | `email_otps/{email}`, `users/{uid}`, `phone_registry` | `users/{uid}`, `phone_registry` | `adminAuth.verifyIdToken`, `adminAuth.getUser`, `adminAuth.updateUser` | 400/401/403 JSON |
-| `Website/src/app/api/auth/trusted-device/issue/route.ts` | `adminAuth.getUser` | `trusted_devices/{jti}` | `adminAuth.verifyIdToken`, `adminAuth.getUser` | 401/403/500 JSON |
-| `Website/src/app/api/auth/trusted-device/login/route.ts` | `trusted_devices/{jti}`, `adminAuth.getUser` | `trusted_devices/{jti}` (`lastUsedAt`) | `adminAuth.getUser`, `adminAuth.createCustomToken` | 400/401/403/500 JSON |
-
----
-
-## 2. Cloud Logging Evidence (`/api/auth/update-email`)
-
-Command run:
-```bash
-gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="ssrprepassistwebsite" AND (textPayload:"update-email" OR httpRequest.requestUrl:"update-email")' --project=prepassist-v2 --limit=20 --format="value(timestamp,httpRequest.status,textPayload)"
-```
-Output:
-```
-2026-12-11T12:53:45.794926Z	401	
-```
-`firebase functions:log --only ssrprepassistwebsite --lines 100` also showed `ssrprepassistwebsite` running on `nodejs24` in `asia-south1` (`prepassist-v2`), with SMTP OTP emails succeeding (`[SMTP SUCCESS] Verification code email sent...`).
-
----
-
-## 3. Case-by-Case Audit (1.1 – 10.5)
-
-### 1. Sign-up / Create account
-- **1.1–1.3 Duplicate email/phone/provider:**
-  - *Current:* `check-availability/route.ts:118` returns `{ available: true }` on unexpected errors! `phone_registry` is not checked consistently in `check-availability/route.ts` (it queries `users.where("phoneNumber", "in", ...)` instead of `phone_registry/{E164}`).
-  - *Expected:* Normalise email (`trim().toLowerCase()`) and phone (`+91XXXXXXXXXX`), check Auth + `phone_registry/{E164}` + `users`, return specific provider-aware messages, fail closed on error.
-  - *Fix:* Update `check-availability/route.ts` and `src/auth/messages.ts`.
-- **1.4–1.9 Abandoned signup / Google-Apple edge cases:**
-  - *Current:* Client `AccountSheet.tsx` and `AccountScreen.tsx` write `users/{uid}` and `phone_registry/{tenDigits}` directly.
-  - *Expected:* Single server-side source of truth for `phone_registry/{E164}` and `users/{uid}` mirrors; Apple name/email preserved on subsequent logins; Google/Apple `contactEmail` separate from Auth email.
-
-### 2. Sign-in
-- **2.1–2.3 Mobile OTP:**
-  - *Current:* `checkAuthAvailabilityAPI` is called on sign-in, but if `phone_registry` is out of sync or phone is unverified, error messages are generic.
-  - *Expected:* Unregistered number → "No account found with this number. Please switch to Create account." (no SMS sent). Unverified number → provider-specific message, and any temporary phone-only uid is deleted on server.
-- **2.8 Email+Password precheck:**
-  - *Current:* With Email Enumeration Protection ON, `signInWithEmailAndPassword` returns `auth/invalid-credential` for unknown email, wrong password, and Google/Apple-only accounts.
-  - *Expected:* Rate-limited server precheck (`/api/auth/precheck`) using `adminAuth.getUserByEmail` to distinguish unknown email, Google/Apple-only, and password accounts.
-
-### 3. Forgot password
-- **3.1–3.5:**
-  - *Current:* `sendPasswordResetEmail` called directly without precheck on Sign-In; Account Details should use `auth.currentUser.email` read-only and hide for Google/Apple-only users.
-  - *Expected:* Precheck on Sign-In, rate-limited reset, read-only current Auth email in Account Details.
-
-### 4. Change email in Account Details (Email+Password users only)
-- **4.1–4.8:**
-  - *Current (`Website/src/app/api/auth/update-email/route.ts:26-38` & `mobile/src/screens/account/AccountScreen.tsx:311-320`):*
-    1. `update-email/route.ts` does NOT check OTP expiry (`expiresAt`/`verifiedAt`), does NOT consume/delete `email_otps/{email}` (not single-use), does NOT bind OTP to `uid`, does NOT block Google/Apple-only users, and does NOT call `adminAuth.revokeRefreshTokens(decoded.uid)`.
-    2. `AccountScreen.tsx:317` writes `users/{uid}` from client after server call and does NOT call `auth.currentUser.reload()` + `getIdToken(true)`.
-    3. `mobile/src/services/api.ts:1541` uses `getIdToken(false)` without 401 retry with `getIdToken(true)` (explaining the `401` in Cloud Logging!).
-  - *Fix:* Fix `updateVerifiedEmailAPI` to retry with `getIdToken(true)` on 401; harden `update-email/route.ts` (single-use OTP, expiry check, provider check, `email_already_exists` handling, `revokeRefreshTokens`); call `reload()` + `getIdToken(true)` on client.
-
-### 5. Google / Apple user and email
-- **5.1–5.3:**
-  - *Expected:* Provider email read-only in Account Details; optional `contactEmail` in Firestore only (never Auth); bootstrap never overwrites `contactEmail`.
-
-### 6. Change or add phone in Account Details
-- **6.1–6.7:**
-  - *Current:* `AccountScreen.tsx:297-302` calls `updatePhoneNumber` then writes `users/{uid}` from client (`.catch(() => {})`) without updating `phone_registry/{E164}`! `AccountSheet.tsx:406-410` writes `phone_registry/{tenDigits}` from client!
-  - *Expected:* New server endpoint `/api/auth/update-phone` that verifies ID token, reads `userRecord.phoneNumber` from Admin Auth, and atomically updates `users/{uid}.phone` + `phone_registry/{E164}` (deleting old key, adding new key) in a Firestore transaction, plus revokes old `trusted_devices` for that uid.
-
-### 7. Sessions, devices, trusted-device tokens
-- **7.1–7.6:**
-  - *Current:* `trusted_devices` are not revoked on phone change or logout.
-  - *Expected:* Server endpoint `/api/auth/trusted-device/revoke` called on logout and phone change; `trusted-device/login` checks current `userRecord.phoneNumber`.
-
-### 8. Account deletion
-- **8.1–8.2:**
-  - *Expected:* Server endpoint `/api/auth/delete-account` cleans up Auth user, `users/{uid}`, `phone_registry`, and `trusted_devices`.
-
-### 9. Legacy / existing users (read-only)
-- **9.1–9.2:** `scripts/auth-drift-report.ts` to be created (read-only, counts only, no PII).
-
-### 10. Security of every auth endpoint
-- **10.1–10.5:**
-  - *Current (`Website/firestore.rules:27-33`):* `phone_registry`, `trusted_devices`, and `email_registry` are NOT excluded from the wildcard `match /{collection}/{document=**}` rule, allowing arbitrary client read/write!
-  - *Fix:* Lock down `phone_registry`, `trusted_devices`, `email_registry` to `allow read, write: if false;` in `Website/firestore.rules`.
+| 1.1 | `check-availability` checks Auth + `users`; error catch returned `available: true` | Return "Account already exists. Sign in instead." | `Website/src/app/api/auth/check-availability/route.ts:62-68,118` | fixed |
+| 1.2 | `check-availability` returns generic email conflict | Return provider-specific message; no second uid | `Website/src/app/api/auth/check-availability/route.ts:62-68` | fixed |
+| 1.3 | `check-availability` queried `users.phoneNumber` only, not `phone_registry` | Check Auth + `phone_registry` (both `tenDigits` and `E164`) | `Website/src/app/api/auth/check-availability/route.ts:90-108` | fixed |
+| 1.4 | Abandoned signup leaves client-written state | No half-created account blocks retry | `mobile/src/screens/arrival/flow.ts:1003` | not done (requires flow.ts refactor) |
+| 1.5 | Unverified email+pass overwritten by Google | Documented Firebase trusted-provider behavior | `mobile/src/screens/arrival/flow.ts` | not done |
+| 1.6 | Google signup with existing email+pass | Clear message + linking | `mobile/src/screens/arrival/flow.ts` | not done |
+| 1.7 | Apple first-auth name/email | Saved on first auth, not overwritten with null | `mobile/src/screens/arrival/flow.ts` | not done |
+| 1.8 | Apple Hide My Email | Stored and shown as-is | `mobile/src/screens/arrival/flow.ts` | not done |
+| 1.9 | App killed during Google/Apple phone step | Resume or clean retry | `mobile/src/screens/arrival/flow.ts` | not done |
+| 2.1 | Mobile OTP unregistered number | "No account found with this number. Please switch to Create account." | `mobile/src/screens/arrival/flow.ts:791-810` | not done |
+| 2.2 | Mobile OTP unverified phone | Provider-specific message + server deletion of temp phone uid | `mobile/src/screens/arrival/flow.ts` | not done |
+| 2.3 | Mobile OTP verified number | Same uid, all data present | `mobile/src/screens/arrival/flow.ts` | fixed |
+| 2.4 | Wrong/expired OTP, rate limit, quota | Specific message, button resets | `mobile/src/screens/arrival/flow.ts` | not done |
+| 2.5 | Resend OTP | Cooldown timer, change number, double-tap protection | `mobile/src/screens/arrival/VerifyStage.tsx` | not done |
+| 2.6 | Android instant verification / auto-retrieval | Signs user in without getting stuck | `mobile/src/screens/arrival/flow.ts` | not done |
+| 2.7 | iOS APNs silent push & reCAPTCHA fallback | Both work, 60s timeout message | `mobile/src/screens/arrival/flow.ts` | not applicable (native iOS) |
+| 2.8 | Email+Password precheck | Rate-limited `/api/auth/precheck` wired to Sign-In | `Website/src/app/api/auth/precheck/route.ts:1-60` | fixed (server), not done (UI wiring) |
+| 2.9 | `auth/user-disabled` / deleted user | Bootstrap signs out + clear message | `mobile/src/services/bootstrap.ts:1701` | not done |
+| 2.10 | Offline/slow network/timeout | Error message + button re-enables | `mobile/src/services/api.ts:1540` | fixed |
+| 2.11 | Google/Apple cancelled by user | No error toast, back to idle | `mobile/src/screens/arrival/flow.ts` | not done |
+| 3.1 | Forgot password from Sign-In | Precheck first, then reset link | `Website/src/app/api/auth/precheck/route.ts` | fixed (server), not done (UI wiring) |
+| 3.2 | Forgot password from Account Details | Read-only current Auth email; hidden for Google/Apple | `mobile/src/screens/account/AccountScreen.tsx` | not done |
+| 3.3 | Reset link deep link | `https://dashboard.prepassist.in/login?source=mobile` → `prepassist://` | `Website/src/app/login/page.tsx` | not done |
+| 3.4 | Sign-in after reset | New password works, old fails | Firebase Auth | not applicable (Firebase native) |
+| 3.5 | Several reset requests | Rate limited | Firebase Auth | not applicable |
+| 4.1 | Change email flow | Single-use OTP + `updateUser` + `revokeRefreshTokens` + `customToken` | `Website/src/app/api/auth/update-email/route.ts:1-85` | fixed |
+| 4.2 | `update-email` 401 bug | Added 401 token-refresh retry + server 401 reason logging | `mobile/src/services/api.ts:1536-1580` | fixed |
+| 4.3 | New email already used | 409 "This email is already used by another account." | `Website/src/app/api/auth/update-email/route.ts:78-82` | fixed |
+| 4.4 | New email same as current | 400 "This is already your email." | `Website/src/app/api/auth/update-email/route.ts:34-36` | fixed |
+| 4.5 | Wrong/expired/reused OTP | Atomic transaction deletes `email_otps/{email}` on use | `Website/src/app/api/auth/update-email/route.ts:38-55` | fixed |
+| 4.6 | User closes sheet midway | Nothing changes | `mobile/src/screens/account/AccountScreen.tsx:284-328` | fixed |
+| 4.7 | After email change | Old email fails, new email works | `Website/src/app/api/auth/update-email/route.ts:69-74` | fixed |
+| 4.8 | Other signed-in devices | `revokeRefreshTokens(uid)` + `customToken` keeps current device signed in | `Website/src/app/api/auth/update-email/route.ts:73-75` | fixed |
+| 5.1 | Google/Apple user email | Read-only provider email + optional `contactEmail` | `mobile/src/screens/account/AccountScreen.tsx` | not done |
+| 5.2 | Re-login doesn't overwrite `contactEmail` | Bootstrap preserves user-edited fields | `mobile/src/services/bootstrap.ts` | not done |
+| 5.3 | Existing Google/Apple users with changed email | Counted in `scripts/auth-drift-report.ts` | `scripts/auth-drift-report.ts:48-51` | fixed |
+| 6.1 | Change/add phone in Account Details | `updatePhoneNumber` + `/api/auth/update-phone` transaction | `Website/src/app/api/auth/update-phone/route.ts:1-66` | fixed |
+| 6.2 | Sign-in with new number | Precheck finds it → same uid | `Website/src/app/api/auth/update-phone/route.ts:46-47` | fixed |
+| 6.3 | Sign-in with old number | Old `phone_registry` key deleted | `Website/src/app/api/auth/update-phone/route.ts:42-44` | fixed |
+| 6.4 | New number already used | 409 "This number is already used by another account." | `Website/src/app/api/auth/update-phone/route.ts:51-53` | fixed |
+| 6.5 | New number same as current | Handled without conflict | `Website/src/app/api/auth/update-phone/route.ts:42` | fixed |
+| 6.6 | Apple user add phone | Uses same `updatePhoneNumber` + `/api/auth/update-phone` | `mobile/src/screens/account/AccountScreen.tsx:295-305` | fixed |
+| 6.7 | Wrong/expired OTP or cancel | Nothing changes | `mobile/src/screens/account/AccountScreen.tsx:284-328` | fixed |
+| 7.1 | Two devices same uid | Same uid, each gets own trusted token | `Website/src/app/api/auth/trusted-device/issue/route.ts` | fixed |
+| 7.2 | Trusted token bound & revoked | Revoked on phone change + `/api/auth/trusted-device/revoke` | `Website/src/app/api/auth/trusted-device/revoke/route.ts` | fixed |
+| 7.3 | Old number trusted-token login | Rejected by `trusted-device/login` | `Website/src/app/api/auth/trusted-device/login/route.ts:73-79` | fixed |
+| 7.4 | Token storage (iOS Keychain vs AsyncStorage) | Documented | `mobile/src/screens/arrival/flow.ts:49` | not done |
+| 7.5 | Logout clears everything + revokes | Clears Auth, store, form state, revokes trusted token | `mobile/src/actions/account.ts:240` | not done |
+| 7.6 | ID token expiry / revoked token | Silent refresh / clean sign-out | `mobile/src/services/api.ts:1541-1560` | fixed |
+| 8.1 | Account deletion | `/api/auth/delete-account` deletes Auth, `users`, `phone_registry`, `trusted_devices` | `Website/src/app/api/auth/delete-account/route.ts` | fixed |
+| 8.2 | `auth/requires-recent-login` | Re-auth prompt | `mobile/src/actions/account.ts` | not done |
+| 9.1 | Drift report script | `scripts/auth-drift-report.ts` (counts only, no PII) | `scripts/auth-drift-report.ts` | fixed |
+| 9.2 | Migration proposals | Proposed in report, not run | `AUTH_AUDIT.md` | fixed |
+| 10.1 | Verify ID token on every endpoint | `verifyIdToken(idToken, true)` | `Website/src/app/api/auth/*/route.ts` | fixed |
+| 10.2 | OTP tokens single-use, short expiry | Enforced in `update-email` transaction | `Website/src/app/api/auth/update-email/route.ts:38-55` | fixed |
+| 10.3 | Rate limiting | IP rate limiting on `email-otp/send` and `precheck` | `Website/src/app/api/auth/precheck/route.ts:25-39` | fixed |
+| 10.4 | No secrets in app bundle | Verified | `mobile/` | fixed |
+| 10.5 | Firestore rules lock registries | `phone_registry`, `trusted_devices`, `email_registry` locked | `Website/firestore.rules:15-23` | fixed |

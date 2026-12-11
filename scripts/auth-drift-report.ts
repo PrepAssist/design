@@ -23,6 +23,9 @@ async function main() {
     phoneMismatch: 0,
     phoneInFirestoreNotAuth: 0,
     phoneRegistryBroken: 0,
+    phoneRegistryTenDigits: 0,
+    phoneRegistryE164: 0,
+    phoneRegistryOther: 0,
     phoneOnlyOrphans: 0,
     nonNormalizedEmail: 0,
     nonNormalizedPhone: 0,
@@ -68,6 +71,13 @@ async function main() {
 
   const regSnap = await db.collection('phone_registry').get();
   for (const doc of regSnap.docs) {
+    if (/^\d{10}$/.test(doc.id)) {
+      counts.phoneRegistryTenDigits++;
+    } else if (/^\+91\d{10}$/.test(doc.id)) {
+      counts.phoneRegistryE164++;
+    } else {
+      counts.phoneRegistryOther++;
+    }
     const regUid = doc.data()?.uid;
     if (!regUid) {
       counts.phoneRegistryBroken++;

@@ -12,7 +12,7 @@ import type { ViewDef } from '../../navigation/routes';
 import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
 import { sendPhoneVerificationCode } from '../arrival/flow';
 import { sendEmailOtpAPI, updateVerifiedEmailAPI, updateVerifiedPhoneAPI, verifyEmailOtpAPI } from '../../services/api';
-import { PhoneAuthProvider, updatePhoneNumber } from 'firebase/auth';
+import { PhoneAuthProvider, signInWithCustomToken, updatePhoneNumber } from 'firebase/auth';
 import { toast } from '../../navigation/nav';
 import { auth } from '../../services/firebase';
 import { dismissKeyboard } from '../../shell/keyboard';
@@ -314,6 +314,9 @@ function AccountScreen(): React.JSX.Element {
         if (!upd.success) {
           toast(upd.error || 'Could not update email.', 'x');
           return;
+        }
+        if (upd.customToken) {
+          await signInWithCustomToken(auth, upd.customToken);
         }
         await auth.currentUser?.reload().catch(() => { });
         await auth.currentUser?.getIdToken(true).catch(() => { });

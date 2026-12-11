@@ -1536,7 +1536,7 @@ export async function completeSignupAPI(payload: {
 export async function updateVerifiedEmailAPI(payload: {
   email: string;
   verificationToken: string;
-}): Promise<{ success: boolean; error?: string }> {
+}): Promise<{ success: boolean; customToken?: string; error?: string }> {
   try {
     const send = async (forceRefresh: boolean) => {
       const token = await auth.currentUser?.getIdToken(forceRefresh);
@@ -1560,10 +1560,14 @@ export async function updateVerifiedEmailAPI(payload: {
     if (res.status === 401 && auth.currentUser) {
       res = (await send(true)) ?? res;
     }
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & { success?: boolean };
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & {
+      success?: boolean;
+      customToken?: string;
+    };
     const apiErr = extractAuthError(data);
     return {
       success: Boolean(res.ok && data.success),
+      customToken: data.customToken,
       error: apiErr || (!res.ok ? `Could not update email (${res.status}).` : undefined),
     };
   } catch (err) {
