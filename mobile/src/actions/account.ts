@@ -242,8 +242,18 @@ const logout = async (opts?: { skipPushCleanup?: boolean }): Promise<void> => {
       } catch {
         // Native Google Sign-In module unavailable
       }
-      if (!isDemoHarnessMode()) {
-        (require('../services/api') as typeof import('../services/api')).revokeTrustedDevicesAPI().catch(() => {});
+      if (!isDemoHarnessMode() && !process.env.JEST_WORKER_ID) {
+        try {
+          const safeStorageMod = require('../services/safeStorage') as {
+            default?: { getItem?: (k: string) => Promise<string | null> };
+            getItem?: (k: string) => Promise<string | null>;
+          };
+          const storage = safeStorageMod?.default ?? safeStorageMod;
+          const tdToken = (await storage?.getItem?.('prepassist_trusted_device_token').catch(() => null)) || undefined;
+          (require('../services/api') as typeof import('../services/api')).revokeTrustedDevicesAPI(tdToken).catch(() => {});
+        } catch {
+          // ignore
+        }
       }
       await withBoundedTimeout(firebaseSignOut(auth), 2500);
       try {
@@ -252,8 +262,8 @@ const logout = async (opts?: { skipPushCleanup?: boolean }): Promise<void> => {
           removeItem?: (k: string) => Promise<void>;
         };
         const storage = safeStorageMod?.default ?? safeStorageMod;
-        storage?.removeItem?.('prepassist_trusted_device_token')?.catch?.(() => {});
-      storage?.removeItem?.('pa:lastSession')?.catch?.(() => {});
+        storage?.removeItem?.('prepassist_trusted_device_token')?.catch?.(() => { });
+        storage?.removeItem?.('pa:lastSession')?.catch?.(() => { });
       } catch {
         // ignore storage cleanup errors
       }
@@ -451,8 +461,8 @@ export const handlers: HandlerMap = {
         : null;
       const alreadyCredited = Boolean(
         payData &&
-          payData.paymentId === checkoutRes.razorpay_payment_id &&
-          payData.status === 'SUCCESS',
+        payData.paymentId === checkoutRes.razorpay_payment_id &&
+        payData.status === 'SUCCESS',
       );
       const uData = userSnap?.exists() ? (userSnap.data() as Record<string, unknown>) : null;
       const curCredits = Number(uData?.credits ?? s.me.credits ?? 0);
@@ -513,7 +523,7 @@ export const handlers: HandlerMap = {
         .then(refreshedPayments => {
           setMe({ payments: refreshedPayments as Payment[] });
         })
-        .catch(() => {});
+        .catch(() => { });
       if (k === 'plan' && id !== 'vault' && nextPatch.plan && nextPatch.plan !== beforePlan) {
         const targetPlan = nextPatch.plan;
         if (planMagicTriggerTimer) clearTimeout(planMagicTriggerTimer);
