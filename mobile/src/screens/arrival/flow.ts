@@ -969,11 +969,35 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
 
   try {
     if (kind === 'in') {
-      const cred = await withAuthTimeout(
-        signInWithEmailAndPassword(auth, email, password),
-        'Email sign-in',
-        20_000,
-      );
+      let cred;
+      try {
+        cred = await withAuthTimeout(
+          signInWithEmailAndPassword(auth, email, password),
+          'Email sign-in',
+          20_000,
+        );
+      } catch (signInErr: any) {
+        const code = String(signInErr?.code || '');
+        if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+          const { precheckEmailAPI } = require('../../services/api') as typeof import('../../services/api');
+          const pre = await precheckEmailAPI(email).catch(() => null);
+          if (pre?.success) {
+            if (!pre.exists) {
+              toast('No account found with this email. Please switch to Create account.', 'x');
+              return;
+            }
+            const provs = pre.providers || [];
+            if (!provs.includes('password')) {
+              const provider = provs.includes('google.com') ? 'Google' : provs.includes('apple.com') ? 'Apple' : 'Google/Apple';
+              toast(`This email signs in with ${provider}. Use that button.`, 'x');
+              return;
+            }
+            toast('Incorrect password. Try again or tap Forgot password?', 'x');
+            return;
+          }
+        }
+        throw signInErr;
+      }
       trackSingularEvent(SingularEvents.sngLogin, { method: 'email' });
       await completeLiveLogin(cred.user, 'password');
     } else {
