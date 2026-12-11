@@ -7,7 +7,7 @@ import { act as rendererAct } from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act } from '../../../src/actions';
 import { back, go, openSheet, push, setTab } from '../../../src/navigation/nav';
-import { onStageArrival } from '../../../src/screens/arrival/flow';
+import { onStageArrival, verifySignupEmailOtp } from '../../../src/screens/arrival/flow';
 import { startBootstrap } from '../../../src/services/bootstrap';
 import AccountSheet from '../../../src/sheets/account/AccountSheet';
 import { getS, setS } from '../../../src/store';
@@ -64,7 +64,8 @@ describe('Tier 1: Auth, Onboarding & Profile Completion', () => {
     expect(getS().stage).toBe('auth');
   });
 
-  it('3. Live signup creates Auth user, writes Firestore user profile (10cr free), sends verification & welcome email', async () => {
+  it('3. Live signup defers Auth user until dual-OTP verification, writes Firestore user profile (10cr free), sends welcome email & enters app', async () => {
+    firebaseMockControl.setCurrentUser(null, false);
     go('auth');
     act('authTab', 'up');
     setS(s => ({
@@ -80,17 +81,37 @@ describe('Tier 1: Auth, Onboarding & Profile Completion', () => {
     act('signup');
     await flushMicrotasks(15);
 
-    expect(authModule.createUserWithEmailAndPassword).toHaveBeenCalled();
-    expect(authModule.sendEmailVerification).toHaveBeenCalled();
+    expect(authModule.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+    expect(ctx.fetchRouter.callsFor('/api/auth/email-otp/send')).toHaveLength(1);
     expect(getS().stage).toBe('verify');
+    expect(getS().resendN).toBe(30);
+    expect(getS().smsResendN).toBe(30);
+
+    // Complete 6-digit Email OTP verification + phone verification confirmation
+    setS({ signupEmailOtp: '123456', signupPhoneVerified: true });
+    await verifySignupEmailOtp();
+    expect(getS().signupEmailVerified).toBe(true);
+
+    act('verified');
+    await jest.advanceTimersByTimeAsync(950);
+    await flushMicrotasks(15);
+
+    expect(authModule.createUserWithEmailAndPassword).toHaveBeenCalledWith(
+      expect.anything(),
+      'rohan@prepassist.in',
+      'Upsc@2027',
+    );
+    expect(getS().vfDone).toBe(true);
+    expect(getS().stage).toBe('app');
     expect(singularModule.Singular.eventWithArgs).toHaveBeenCalledWith('sng_complete_registration', { method: 'email' });
     expect(ctx.fetchRouter.callsFor('/api/email/welcome')).toHaveLength(1);
+    expect(ctx.fetchRouter.callsFor('/api/auth/complete-signup')).toHaveLength(1);
 
     const createdUser = firebaseMockControl.listCollection('users')[0];
     expect(createdUser.data).toMatchObject({
       email: 'rohan@prepassist.in',
       fullName: 'Rohan Deshmukh',
-      phoneNumber: '9876543210',
+      phoneNumber: '+919876543210',
       credits: 10,
       tier: 'free',
     });
@@ -136,14 +157,16 @@ describe('Tier 1: Auth, Onboarding & Profile Completion', () => {
     expect(getS().stage).toBe('app');
   });
 
-  it('7. Resend verification triggers sendEmailVerification and 30s cooldown timer', async () => {
-    const user = createMockUser({ uid: 'u-res', emailVerified: false });
+  it('7. Resend verification triggers sendEmailOtpAPI and 30s cooldown timer', async () => {
+    const user = createMockUser({ uid: 'u-res', email: 'aspirant@prepassist.in', emailVerified: false });
     firebaseMockControl.setCurrentUser(user, false);
     go('verify');
     act('resend');
-    await flushMicrotasks(4);
+    await flushMicrotasks(6);
 
-    expect(authModule.sendEmailVerification).toHaveBeenCalledWith(user);
+    const otpCalls = ctx.fetchRouter.callsFor('/api/auth/email-otp/send');
+    expect(otpCalls).toHaveLength(1);
+    expect(otpCalls[0].body).toMatchObject({ email: 'aspirant@prepassist.in', purpose: 'signup' });
     expect(getS().resendN).toBe(30);
     await jest.advanceTimersByTimeAsync(2000);
     expect(getS().resendN).toBe(28);
@@ -172,7 +195,7 @@ describe('Tier 1: Auth, Onboarding & Profile Completion', () => {
     expect(authModule.sendPasswordResetEmail).toHaveBeenCalledWith(
       expect.anything(),
       'forgot@prepassist.in',
-      { url: 'https://prepassist.in/login' },
+      { url: 'https://dashboard.prepassist.in/login?source=mobile' },
     );
   });
 
@@ -297,7 +320,7 @@ describe('Tier 1: Auth, Onboarding & Profile Completion', () => {
 
     const saved = firebaseMockControl.getDocData(`users/${uid}`);
     expect(saved?.fullName).toBe('Kavya Nair');
-    expect(saved?.phoneNumber).toBe('9988776655');
+    expect(saved?.phoneNumber).toBe('+919988776655');
     expect((getS().me as unknown as { profileIncomplete?: boolean }).profileIncomplete).toBeFalsy();
   });
 
