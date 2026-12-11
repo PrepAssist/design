@@ -1416,7 +1416,7 @@ function extractAuthError(data: Record<string, unknown>): string | undefined {
 export async function sendEmailOtpAPI(payload: {
   email: string;
   fullName: string;
-  purpose?: 'signup';
+  purpose?: 'signup' | 'password_reset';
 }): Promise<{ success: boolean; error?: string }> {
   try {
     const res = await fetchWithTimeout(
@@ -1486,6 +1486,38 @@ export async function verifyEmailOtpAPI(payload: {
       return { success: false, error: err.message };
     }
     return { success: false, error: 'Email verification request failed.' };
+  }
+}
+
+export async function confirmPasswordResetOtpAPI(payload: {
+  email: string;
+  verificationToken: string;
+  newPassword: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/password-reset/confirm`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      15000,
+      'Password reset request timed out. Please try again.',
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: extractAuthError(data) || `Failed to reset password (${res.status}).`,
+      };
+    }
+    return { success: true };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
+    return { success: false, error: 'Unable to reach password reset service.' };
   }
 }
 

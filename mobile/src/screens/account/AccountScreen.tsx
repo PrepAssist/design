@@ -9,8 +9,10 @@ import { act } from '../../actions';
 import { Field, Icon, Logo } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
+import { confirmPasswordResetOtpAPI, sendEmailOtpAPI, verifyEmailOtpAPI } from '../../services/api';
 import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { dismissKeyboard } from '../../shell/keyboard';
+import { toast } from '../../navigation/nav';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { AcHolo } from './AcHolo';
@@ -215,6 +217,189 @@ function Badge({
   );
 }
 
+function ResetPasswordViaOtp(): React.JSX.Element {
+  const email = useStore(st => st.user.email).trim().toLowerCase();
+  const fullName = useStore(st => st.user.name).trim();
+  const [step, setStep] = useState<'idle' | 'otp' | 'password'>('idle');
+  const [otp, setOtp] = useState('');
+  const [token, setToken] = useState('');
+  const [pw, setPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const sendOtp = async (): Promise<void> => {
+    dismissKeyboard();
+    if (!email) {
+      toast('Link an email address first to reset your password.', 'x');
+      return;
+    }
+    if (isDemoHarnessMode()) {
+      setStep('otp');
+      toast(`OTP sent to ${email}`, 'mail');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await sendEmailOtpAPI({ email, fullName: fullName || 'Student', purpose: 'password_reset' });
+      if (!res.success) {
+        toast(res.error || 'Could not send OTP.', 'x');
+        return;
+      }
+      setStep('otp');
+      setOtp('');
+      toast(`OTP sent to ${email}`, 'mail');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verifyOtp = async (): Promise<void> => {
+    dismissKeyboard();
+    const cleanOtp = otp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      toast('Enter the 6-digit OTP sent to your email.', 'x');
+      return;
+    }
+    if (isDemoHarnessMode()) {
+      setToken('demo-token');
+      setStep('password');
+      toast('Email verified', 'check');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await verifyEmailOtpAPI({ email, otp: cleanOtp });
+      if (!res.success || !res.verificationToken) {
+        toast(res.error || 'Invalid or expired OTP.', 'x');
+        return;
+      }
+      setToken(res.verificationToken);
+      setStep('password');
+      toast('Email verified — enter your new password', 'check');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitReset = async (): Promise<void> => {
+    dismissKeyboard();
+    if (pw.length < 6) {
+      toast('Password must be at least 6 characters.', 'x');
+      return;
+    }
+    if (pw !== confirmPw) {
+      toast('Passwords do not match.', 'x');
+      return;
+    }
+    if (isDemoHarnessMode()) {
+      setStep('idle');
+      setPw('');
+      setConfirmPw('');
+      toast('Password updated', 'check');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await confirmPasswordResetOtpAPI({ email, verificationToken: token, newPassword: pw });
+      if (!res.success) {
+        toast(res.error || 'Could not reset password.', 'x');
+        return;
+      }
+      setStep('idle');
+      setOtp('');
+      setToken('');
+      setPw('');
+      setConfirmPw('');
+      toast('Password updated successfully', 'check');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (step === 'idle') {
+    return (
+      <Pressable style={[s.wide, s.wideGrey]} onPress={sendOtp} disabled={busy} testID="account.reset">
+        <Icon name="refresh" size={16} color="#14161C" />
+        <Txt style={s.wideT}>{busy ? 'Sending OTP…' : 'Reset password via Email OTP'}</Txt>
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={[s.card, { padding: 14, gap: 10, marginTop: 10 }]}>
+      {step === 'otp' ? (
+        <>
+          <Txt style={{ fontSize: 12, color: '#64708A' }}>
+            Enter the 6-digit OTP sent to {email}
+          </Txt>
+          <Field
+            label="Email OTP"
+            value={otp}
+            onChangeText={setOtp}
+            placeholder="6-digit OTP"
+            keyboardType="number-pad"
+            maxLength={6}
+            testID="account.reset.otp"
+          />
+          <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
+            <Pressable style={[s.wide, s.wideGrey, { flex: 1 }]} onPress={() => setStep('idle')} disabled={busy}>
+              <Txt style={s.wideT}>Cancel</Txt>
+            </Pressable>
+            <Pressable style={[s.wide, s.wideGrey, { flex: 1 }]} onPress={sendOtp} disabled={busy}>
+              <Txt style={s.wideT}>Resend</Txt>
+            </Pressable>
+            <Pressable
+              style={[s.wide, { flex: 1, backgroundColor: '#1E5EFF' }]}
+              onPress={verifyOtp}
+              disabled={busy}
+              testID="account.reset.verify">
+              <Txt style={[s.wideT, { color: '#FFFFFF' }]}>{busy ? 'Verifying…' : 'Verify OTP'}</Txt>
+            </Pressable>
+          </View>
+        </>
+      ) : (
+        <>
+          <Field
+            label="New password"
+            value={pw}
+            onChangeText={setPw}
+            placeholder="New password (min 6 chars)"
+            secureTextEntry
+            testID="account.reset.pw"
+          />
+          <Field
+            label="Confirm password"
+            value={confirmPw}
+            onChangeText={setConfirmPw}
+            placeholder="Confirm new password"
+            secureTextEntry
+            testID="account.reset.confirm"
+          />
+          <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
+            <Pressable
+              style={[s.wide, s.wideGrey, { flex: 1 }]}
+              onPress={() => {
+                setStep('idle');
+                setPw('');
+                setConfirmPw('');
+              }}
+              disabled={busy}>
+              <Txt style={s.wideT}>Cancel</Txt>
+            </Pressable>
+            <Pressable
+              style={[s.wide, { flex: 1, backgroundColor: '#1E5EFF' }]}
+              onPress={submitReset}
+              disabled={busy}
+              testID="account.reset.submit">
+              <Txt style={[s.wideT, { color: '#FFFFFF' }]}>{busy ? 'Resetting…' : 'Reset password'}</Txt>
+            </Pressable>
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
+
 function AccountScreen(): React.JSX.Element {
   const name = useStore(st => st.user.name);
   const email = useStore(st => st.user.email);
@@ -310,7 +495,7 @@ function AccountScreen(): React.JSX.Element {
           ri="b"
           icon="lock"
           title="Password"
-          sub={!isLiveSession() || isDemoHarnessMode() ? 'Encrypted with Firebase Auth · changed 18 Oct' : 'Encrypted with Firebase Auth'}
+          sub={!isLiveSession() || isDemoHarnessMode() ? 'Encrypted for your safety · changed 18 Oct' : 'Encrypted for your safety'}
           first
           after={<Badge icon="lock" label="Locked" />}
         />
@@ -322,17 +507,7 @@ function AccountScreen(): React.JSX.Element {
           first={false}
           after={<View style={s.dot} />}
         />
-        <Pressable
-          style={[s.wide, s.wideGrey]}
-          onPress={() => {
-            dismissKeyboard();
-            act('forgot');
-          }}
-          testID="account.reset"
-        >
-          <Icon name="refresh" size={16} color="#14161C" />
-          <Txt style={s.wideT}>Send password reset link</Txt>
-        </Pressable>
+        <ResetPasswordViaOtp />
       </View>
       <View style={s.sec}>
         <Txt style={[ME.h6, s.h6]}>About</Txt>
