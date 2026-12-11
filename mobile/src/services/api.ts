@@ -1416,7 +1416,7 @@ function extractAuthError(data: Record<string, unknown>): string | undefined {
 export async function sendEmailOtpAPI(payload: {
   email: string;
   fullName: string;
-  purpose?: 'signup' | 'password_reset';
+  purpose?: 'signup';
 }): Promise<{ success: boolean; error?: string }> {
   try {
     const res = await fetchWithTimeout(
@@ -1489,38 +1489,6 @@ export async function verifyEmailOtpAPI(payload: {
   }
 }
 
-export async function confirmPasswordResetOtpAPI(payload: {
-  email: string;
-  verificationToken: string;
-  newPassword: string;
-}): Promise<{ success: boolean; error?: string }> {
-  try {
-    const res = await fetchWithTimeout(
-      `${WEBSITE_BASE_URL}/api/auth/password-reset/confirm`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
-      15000,
-      'Password reset request timed out. Please try again.',
-    );
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok || !data.success) {
-      return {
-        success: false,
-        error: extractAuthError(data) || `Failed to reset password (${res.status}).`,
-      };
-    }
-    return { success: true };
-  } catch (err) {
-    if (err instanceof Error && err.name === 'TimeoutError') {
-      return { success: false, error: err.message };
-    }
-    return { success: false, error: 'Unable to reach password reset service.' };
-  }
-}
-
 export async function completeSignupAPI(payload: {
   fullName: string;
   email: string;
@@ -1562,6 +1530,40 @@ export async function completeSignupAPI(payload: {
       return { success: false, error: err.message };
     }
     return { success: false, error: 'Could not finalize signup on server.' };
+  }
+}
+
+export async function updateVerifiedEmailAPI(payload: {
+  email: string;
+  verificationToken: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const token = await auth.currentUser?.getIdToken(false);
+    if (!token) return { success: false, error: 'Missing session token.' };
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/update-email`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      },
+      15000,
+      'Email update timed out. Please try again.',
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & { success?: boolean };
+    const apiErr = extractAuthError(data);
+    return {
+      success: Boolean(res.ok && data.success),
+      error: apiErr || (!res.ok ? `Could not update email (${res.status}).` : undefined),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
+    return { success: false, error: 'Could not update email on server.' };
   }
 }
 
