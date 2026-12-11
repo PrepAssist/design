@@ -1149,7 +1149,7 @@ export async function forgotSend(emailOverride?: string): Promise<void> {
   syncAuthBusy();
   try {
     await withAuthTimeout(
-      sendPasswordResetEmail(auth, email, { url: 'https://prepassist.in/login' }),
+      sendPasswordResetEmail(auth, email, { url: 'https://dashboard.prepassist.in/login?source=mobile' }),
       'Password reset',
       20_000,
     );
