@@ -1,14 +1,16 @@
 // Source: PrepAssist.html L7472-L7487 (VIEWS.account), L7390-L7401 (acPersonal, barcode), L6143 (initials)
 // Source: PrepAssist.html L3356-L3400 (.ac-*), L9340 (ds-handoff .ac-out/.ac-del), L3380-L3381 (.ac-sec .fl)
 // Computed from reference/android/view-account and view-account-edit (values in the styles below).
-import React, { useState } from 'react';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
+import type { TextInputInstance } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { act } from '../../actions';
 import { Field, Icon, Logo } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
 import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { AcHolo } from './AcHolo';
@@ -18,42 +20,39 @@ const BAR = Array.from({ length: 34 }, (_, i) => [1, 2, 1, 3, 1, 1, 2][i % 7]);
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 /** .ac-guil: two repeating-radial-gradients of 1 px white rings, opacity .14 (box 372 x 212.33). */
-function Guilloche({ w, h }: { w: number; h: number }): React.JSX.Element {
-  const rings = (
-    cx: number,
-    cy: number,
-    gap: number,
-    period: number,
-  ): React.ReactNode[] => {
-    const far = Math.max(
-      Math.hypot(cx, cy),
-      Math.hypot(w - cx, cy),
-      Math.hypot(cx, h - cy),
-      Math.hypot(w - cx, h - cy),
-    );
-    const out: React.ReactNode[] = [];
-    for (let r = gap + 0.5; r < far + period; r += period) {
-      out.push(
-        <Circle
-          key={`${cx}.${r}`}
-          cx={cx}
-          cy={cy}
-          r={r}
-          stroke="#fff"
-          strokeWidth={1}
-          fill="none"
-        />,
+const Guilloche = React.memo(function GuillocheInner({ w, h }: { w: number; h: number }): React.JSX.Element {
+  const circles = useMemo(() => {
+    const buildRings = (cx: number, cy: number, gap: number, period: number): React.ReactNode[] => {
+      const far = Math.max(
+        Math.hypot(cx, cy),
+        Math.hypot(w - cx, cy),
+        Math.hypot(cx, h - cy),
+        Math.hypot(w - cx, h - cy),
       );
-    }
-    return out;
-  };
+      const out: React.ReactNode[] = [];
+      for (let r = gap + 0.5; r < far + period; r += period) {
+        out.push(
+          <Circle
+            key={`${cx}.${r}`}
+            cx={cx}
+            cy={cy}
+            r={r}
+            stroke="#fff"
+            strokeWidth={1}
+            fill="none"
+          />,
+        );
+      }
+      return out;
+    };
+    return [...buildRings(w * 1.1, h * 1.2, 9, 10), ...buildRings(-w * 0.1, -h * 0.2, 13, 14)];
+  }, [w, h]);
   return (
     <Svg width={w} height={h} style={s.guil} pointerEvents="none">
-      {rings(w * 1.1, h * 1.2, 9, 10)}
-      {rings(-w * 0.1, -h * 0.2, 13, 14)}
+      {circles}
     </Svg>
   );
-}
+});
 
 function Personal(): React.JSX.Element {
   const edit = useStore(st => st.me.edit);
@@ -62,14 +61,25 @@ function Personal(): React.JSX.Element {
   const optional = useStore(st => st.optional);
   const [n, setN] = useState(name);
   const [ph, setPh] = useState(phone);
+  const phoneRef = useRef<TextInputInstance>(null);
+  const isPhoneLocked =
+    isLiveSession() && !isDemoHarnessMode() && phone.replace(/\D/g, '').length >= 10;
   if (edit) {
+    const save = () => {
+      dismissKeyboard();
+      act('acSave', undefined, { name: n, phone: isPhoneLocked ? phone : ph });
+    };
     return (
       <View style={s.sec}>
         <View style={s.sh}>
           <Txt style={ME.h6}>Personal details</Txt>
           <Pressable
             style={s.lnk}
-            onPress={() => act('acCancel')}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            onPress={() => {
+              dismissKeyboard();
+              act('acCancel');
+            }}
             testID="account.cancel"
           >
             <Txt style={s.lnkT}>Cancel</Txt>
@@ -81,25 +91,30 @@ function Personal(): React.JSX.Element {
           onChangeText={setN}
           radius={12}
           style={s.fl}
-          autoFocus
+          returnKeyType="next"
+          onSubmitEditing={() => (isPhoneLocked ? save() : phoneRef.current?.focus())}
           testID="account.name"
         />
         <Field
+          {...({ ref: phoneRef } as object)}
           label="Phone (+91)"
           value={ph}
+          editable={!isPhoneLocked}
           onChangeText={setPh}
           radius={12}
           style={s.fl}
           inputMode="tel"
+          returnKeyType="done"
+          onSubmitEditing={save}
           testID="account.phone"
         />
         <Pressable
           style={[s.wide, s.save]}
-          onPress={() => act('acSave', undefined, { name: n, phone: ph })}
+          onPress={save}
           testID="account.save"
         >
           <Icon name="check" size={16} color="#fff" />
-          <Txt style={[s.wideT, { color: '#fff' }]}>Save changes</Txt>
+          <Txt style={[s.wideT, s.whiteText]}>Save changes</Txt>
         </Pressable>
       </View>
     );
@@ -117,7 +132,9 @@ function Personal(): React.JSX.Element {
         <Txt style={ME.h6}>Personal details</Txt>
         <Pressable
           style={s.lnk}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
           onPress={() => {
+            dismissKeyboard();
             setN(name);
             setPh(phone);
             act('acEdit');
@@ -131,7 +148,9 @@ function Personal(): React.JSX.Element {
       {kv.map(([k, v]) => (
         <View key={k} style={[s.kv, s.kvTop]}>
           <Txt style={s.kvK}>{k}</Txt>
-          <Txt style={s.kvV}>{v}</Txt>
+          <Txt style={s.kvV} numberOfLines={1} ellipsizeMode="tail">
+            {v}
+          </Txt>
         </View>
       ))}
     </View>
@@ -169,7 +188,9 @@ function Row({
         <Txt style={s.rowB} numberOfLines={1} ellipsizeMode="tail">
           {title}
         </Txt>
-        <Txt style={s.rowS}>{sub}</Txt>
+        <Txt style={s.rowS} numberOfLines={1} ellipsizeMode="tail">
+          {sub}
+        </Txt>
       </View>
       {after}
     </View>
@@ -187,9 +208,9 @@ function Badge({
 }): React.JSX.Element {
   const fg = ok ? '#2F8A4A' : '#5B6472';
   return (
-    <View style={[s.badge, { backgroundColor: ok ? '#E6F4EA' : '#F1F5FA' }]}>
+    <View style={[s.badge, ok ? s.badgeOk : s.badgeDef]}>
       {icon ? <Icon name={icon} size={12} color={fg} /> : null}
-      <Txt style={[s.badgeT, { color: fg }]}>{label}</Txt>
+      <Txt style={[s.badgeT, ok ? s.badgeTOk : s.badgeTDef]}>{label}</Txt>
     </View>
   );
 }
@@ -197,6 +218,20 @@ function Badge({
 function AccountScreen(): React.JSX.Element {
   const name = useStore(st => st.user.name);
   const email = useStore(st => st.user.email);
+  const hasOtherTop = useStore(
+    st => st.stack.length > 0 && st.stack[st.stack.length - 1]?.id !== 'account',
+  );
+  const [appActive, setAppActive] = useState(
+    () => AppState.currentState === 'active' || AppState.currentState === 'unknown',
+  );
+  useEffect(() => {
+    const sub = AppState.addEventListener?.('change', next => {
+      setAppActive(next === 'active');
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, []);
   const [card, setCard] = useState({ w: 372, h: 212.33 });
   const initials = (name || 'A')
     .trim()
@@ -210,12 +245,13 @@ function AccountScreen(): React.JSX.Element {
     <View style={ME.page}>
       <View
         style={s.card}
-        onLayout={e =>
-          setCard({
-            w: e.nativeEvent.layout.width,
-            h: e.nativeEvent.layout.height,
-          })
-        }
+        onLayout={e => {
+          const nw = e.nativeEvent.layout.width;
+          const nh = e.nativeEvent.layout.height;
+          if (Math.abs(nw - card.w) > 0.5 || Math.abs(nh - card.h) > 0.5) {
+            setCard({ w: nw, h: nh });
+          }
+        }}
       >
         <Guilloche w={card.w} h={card.h} />
         <View style={s.ch}>
@@ -235,19 +271,19 @@ function AccountScreen(): React.JSX.Element {
           <View style={s.fd}>
             <Txt style={s.fdS}>Name</Txt>
             <Txt style={s.fdB} numberOfLines={1} ellipsizeMode="tail">
-              {name}
+              {name || 'Aspirant'}
             </Txt>
             <Txt style={s.fdS}>Aspirant no.</Txt>
             <Txt style={[s.fdB, s.mono]} numberOfLines={1} ellipsizeMode="tail">
               {getCurrentUid() ? `PA-${getCurrentUid()!.slice(0, 6).toUpperCase()}` : 'PA-27-04182'}
             </Txt>
           </View>
-          <AcHolo style={s.holo} />
+          <AcHolo active={!hasOtherTop && appActive} style={s.holo} />
         </View>
         <View style={s.cf}>
           <View style={s.bar}>
             {BAR.map((w, i) => (
-              <View key={i} style={{ width: w, backgroundColor: '#fff' }} />
+              <View key={i} style={[s.barItem, { width: w }]} />
             ))}
           </View>
           <View style={s.seal}>
@@ -262,7 +298,7 @@ function AccountScreen(): React.JSX.Element {
         <Row
           ri="g"
           icon="mail"
-          title={email}
+          title={email || 'Not linked'}
           sub="Used for sign-in and receipts"
           first
           after={<Badge ok icon="check" label="Verified" />}
@@ -288,7 +324,10 @@ function AccountScreen(): React.JSX.Element {
         />
         <Pressable
           style={[s.wide, s.wideGrey]}
-          onPress={() => act('forgot')}
+          onPress={() => {
+            dismissKeyboard();
+            act('forgot');
+          }}
           testID="account.reset"
         >
           <Icon name="refresh" size={16} color="#14161C" />
@@ -300,8 +339,8 @@ function AccountScreen(): React.JSX.Element {
         <Row
           ri="v"
           logo
-          title="PrepAssist v1.0.9"
-          sub={`Release build · ${Platform.OS === 'android' ? 'Android' : 'iOS'}`}
+          title="PrepAssist v1.1.0"
+          sub={Platform.OS === 'android' ? 'Android' : 'iOS'}
           first
           after={<Badge ok label="Up to date" />}
         />
@@ -309,19 +348,25 @@ function AccountScreen(): React.JSX.Element {
       <View style={s.danger}>
         <Pressable
           style={[s.dBtn, s.out]}
-          onPress={() => act('logout')}
+          onPress={() => {
+            dismissKeyboard();
+            act('logout');
+          }}
           testID="account.logout"
         >
           <Icon name="logout" size={17} color="#C0392B" />
-          <Txt style={[s.dT, { color: '#C0392B' }]}>Log out</Txt>
+          <Txt style={[s.dT, s.outT]}>Log out</Txt>
         </Pressable>
         <Pressable
           style={[s.dBtn, s.del]}
-          onPress={() => act('delAsk')}
+          onPress={() => {
+            dismissKeyboard();
+            act('delAsk');
+          }}
           testID="account.delete"
         >
           <Icon name="trash" size={17} color="#fff" />
-          <Txt style={[s.dT, { color: '#fff' }]}>Delete account</Txt>
+          <Txt style={[s.dT, s.whiteText]}>Delete account</Txt>
         </Pressable>
       </View>
     </View>
@@ -429,6 +474,13 @@ const s = StyleSheet.create({
     marginTop: 14,
   },
   bar: { flexDirection: 'row', gap: 2, height: 22, opacity: 0.85 },
+  barItem: { backgroundColor: '#fff' },
+  whiteText: { color: '#fff' },
+  outT: { color: '#C0392B' },
+  badgeOk: { backgroundColor: '#E6F4EA' },
+  badgeDef: { backgroundColor: '#F1F5FA' },
+  badgeTOk: { color: '#2F8A4A' },
+  badgeTDef: { color: '#5B6472' },
   seal: {
     flexDirection: 'row',
     alignItems: 'center',
