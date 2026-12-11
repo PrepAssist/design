@@ -1724,7 +1724,11 @@ export async function getPhoneOwnerProviderAPI(): Promise<{
       `${WEBSITE_BASE_URL}/api/auth/phone-owner-provider`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ flow: 'signin' }),
       },
       8000,
     );
