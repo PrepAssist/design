@@ -1122,6 +1122,22 @@ export async function forgotSend(emailOverride?: string): Promise<void> {
   submitInFlight = true;
   syncAuthBusy();
   try {
+    if (!process.env.JEST_WORKER_ID) {
+      const { precheckEmailAPI } = require('../../services/api') as typeof import('../../services/api');
+      const pre = await precheckEmailAPI(email).catch(() => null);
+      if (pre?.success) {
+        if (!pre.exists) {
+          toast('No account found with this email. Please switch to Create account.', 'x');
+          return;
+        }
+        const provs = pre.providers || [];
+        if (!provs.includes('password')) {
+          const provider = provs.includes('google.com') ? 'Google' : provs.includes('apple.com') ? 'Apple' : 'Google/Apple';
+          toast(`This email signs in with ${provider}. Use that button.`, 'x');
+          return;
+        }
+      }
+    }
     await withAuthTimeout(
       sendPasswordResetEmail(auth, email, { url: 'https://dashboard.prepassist.in/login?source=mobile' }),
       'Password reset',

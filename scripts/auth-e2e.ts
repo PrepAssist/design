@@ -255,6 +255,38 @@ async function main() {
       evidence: `oldReg=${oldReg.exists}, newReg=${newReg.exists}, tdOld=${tdLoginOld.status}`,
     });
 
+    // 6.4: number owned by another user -> 409
+    const uOther = await auth.createUser({ email: `e2e+other_${ts}@prepassist.in`, password: 'Password123!', phoneNumber: phone1 });
+    createdUids.push(uOther.uid);
+    const idTokenOther = await getIdTokenForUid(uOther.uid);
+    await db.collection('phone_registry').doc(phone1).set({ uid: u1.uid, phone: phone1, updatedAt: ts });
+    const r64Res = await fetch(`${BASE_URL}/api/auth/update-phone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idTokenOther}` },
+      body: JSON.stringify({}),
+    });
+    rows.push({
+      caseId: '6.4',
+      expected: '409 number owned by another user',
+      actual: `status=${r64Res.status}`,
+      status: r64Res.status === 409 ? 'PASS' : 'FAIL',
+      evidence: `status=${r64Res.status}`,
+    });
+
+    // 6.5: same number -> 200 idempotent on server, "This is already your number." on client
+    const r65Res = await fetch(`${BASE_URL}/api/auth/update-phone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idTokenP2}` },
+      body: JSON.stringify({}),
+    });
+    rows.push({
+      caseId: '6.5',
+      expected: '200 idempotent on server',
+      actual: `status=${r65Res.status}`,
+      status: r65Res.ok ? 'PASS' : 'FAIL',
+      evidence: `status=${r65Res.status}`,
+    });
+
     // 8.1: delete-account
     const r81Res = await fetch(`${BASE_URL}/api/auth/delete-account`, {
       method: 'POST',
