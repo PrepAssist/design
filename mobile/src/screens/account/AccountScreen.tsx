@@ -375,6 +375,10 @@ function Badge({
 function AccountScreen(): React.JSX.Element {
   const name = useStore(st => st.user.name);
   const email = useStore(st => st.user.email);
+  const phone = useStore(st => st.me.phone);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const hasEmail = !live || (Boolean(email) && email.includes('@'));
+  const hasPhone = !live || phone.replace(/\D/g, '').length >= 10;
   const hasOtherTop = useStore(
     st => st.stack.length > 0 && st.stack[st.stack.length - 1]?.id !== 'account',
   );
@@ -451,14 +455,22 @@ function AccountScreen(): React.JSX.Element {
       </View>
       <Personal />
       <View style={s.sec}>
-        <Txt style={[ME.h6, s.h6]}>Email</Txt>
+        <Txt style={[ME.h6, s.h6]}>Email & Mobile</Txt>
         <Row
           ri="g"
           icon="mail"
           title={email || 'Not linked'}
-          sub="Used for sign-in and receipts"
+          sub={hasEmail ? 'Used for sign-in and receipts' : 'Tap Edit above to verify your email'}
           first
-          after={<Badge ok icon="check" label="Verified" />}
+          after={hasEmail ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
+        />
+        <Row
+          ri="b"
+          icon="phone"
+          title={phone ? (phone.startsWith('+') ? phone : '+91 ' + phone) : 'Not linked'}
+          sub={hasPhone ? 'Used for OTP sign-in and alerts' : 'Tap Edit above to verify your mobile'}
+          first={false}
+          after={hasPhone ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
         />
       </View>
       <View style={s.sec}>
