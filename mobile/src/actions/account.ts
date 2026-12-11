@@ -600,12 +600,17 @@ export const handlers: HandlerMap = {
   acCancel: () => setMe({ edit: false }),
   /** L7617. #acName / #acPhone values arrive as el.name / el.phone. */
   acSave: (_x, el) => {
-    const f = (el ?? {}) as { name?: string; phone?: string };
+    const f = (el ?? {}) as { name?: string; phone?: string; city?: string };
     const n = (f.name ?? '').trim();
     const ph = (f.phone ?? '').trim();
+    const ct = typeof f.city === 'string' ? f.city.trim() : undefined;
     if (n)
       setS(s => ({ user: { ...s.user, name: n, first: n.split(' ')[0] } }));
-    setMe(ph ? { phone: ph, edit: false } : { edit: false });
+    setMe({
+      ...(ph ? { phone: ph } : {}),
+      ...(ct !== undefined ? { city: ct } : {}),
+      edit: false,
+    });
     const uid = getCurrentUid();
     if (isLiveSession() && !isDemoHarnessMode() && uid) {
       if (n && auth.currentUser) {
@@ -616,6 +621,7 @@ export const handlers: HandlerMap = {
         {
           ...(n ? { fullName: n } : {}),
           ...(ph ? { phoneNumber: ph } : {}),
+          ...(ct !== undefined ? { city: ct } : {}),
         },
         { merge: true },
       ).catch(() => { });
