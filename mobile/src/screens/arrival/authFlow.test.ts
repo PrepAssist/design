@@ -445,6 +445,19 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     });
   });
 
+  test('ForgotSheet email is read-only when signed in', () => {
+    const firebaseMod = require('../../services/firebase') as { auth: { currentUser: unknown } };
+    firebaseMod.auth.currentUser = { email: 'signedin@prepassist.in' };
+    let r!: ReactTestRenderer.ReactTestRenderer;
+    testAct(() => {
+      r = ReactTestRenderer.create(React.createElement(ForgotSheet));
+    });
+    const signedInInput = r.root.findByProps({ testID: 'sheet.forgot.email' });
+    expect(signedInInput.props.editable).toBe(false);
+    expect(signedInInput.props.value).toBe('signedin@prepassist.in');
+    firebaseMod.auth.currentUser = null;
+  });
+
   test('AuthStage hides Apple button on Android and renders HIG-compliant Apple (>=140x48) + 48x48 Google icon button on iOS', () => {
     const origOS = Platform.OS;
     try {
@@ -777,16 +790,15 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
   });
 
   test('ForgotSheet ignores phone number in authF.inEmail, validates email, and disables CTA when authBusy', async () => {
-    (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = {
-      email: 'fallback@prepassist.in',
-    };
+    (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = null;
     setS(s => ({ authF: { ...s.authF, inEmail: '9876543210' }, authBusy: false }));
     let r!: ReactTestRenderer.ReactTestRenderer;
     testAct(() => {
       r = ReactTestRenderer.create(React.createElement(ForgotSheet));
     });
     const input = r.root.findByProps({ testID: 'sheet.forgot.email' });
-    expect(input.props.value).toBe('fallback@prepassist.in');
+    expect(input.props.value).toBe('');
+    expect(input.props.editable).toBe(true);
 
     // Invalid email shows inline error and does NOT call sendPasswordResetEmail
     testAct(() => {
@@ -822,6 +834,19 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     testAct(() => {
       r.unmount();
     });
+  });
+
+  test('ForgotSheet email is read-only when signed in', () => {
+    const firebaseMod = require('../../services/firebase') as { auth: { currentUser: unknown } };
+    firebaseMod.auth.currentUser = { email: 'signedin@prepassist.in' };
+    let r!: ReactTestRenderer.ReactTestRenderer;
+    testAct(() => {
+      r = ReactTestRenderer.create(React.createElement(ForgotSheet));
+    });
+    const signedInInput = r.root.findByProps({ testID: 'sheet.forgot.email' });
+    expect(signedInInput.props.editable).toBe(false);
+    expect(signedInInput.props.value).toBe('signedin@prepassist.in');
+    firebaseMod.auth.currentUser = null;
   });
 
   test('AccountSheet starts 30s resendCooldown after sending SMS OTP and guards rapid resends', async () => {

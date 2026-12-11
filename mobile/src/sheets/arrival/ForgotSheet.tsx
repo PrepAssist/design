@@ -60,8 +60,10 @@ function ForgotSheet(): React.JSX.Element {
       <Fld
         label="Email"
         value={email}
+        editable={!signedInEmail}
         error={Boolean(err)}
         onChangeText={v => {
+          if (signedInEmail) return;
           setEmail(v);
           if (err) setErr('');
           setS(s => ({ authF: { ...s.authF, inEmail: v } }));
