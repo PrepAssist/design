@@ -29,7 +29,7 @@ RCT_EXPORT_MODULE();
 }
 
 - (NSArray<NSString *> *)supportedEvents {
-  return @[@"onShareIntentReceived"];
+  return @[@"onShareIntentReceived", @"onShareIntentError"];
 }
 
 - (void)startObserving {
