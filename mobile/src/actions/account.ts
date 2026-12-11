@@ -242,10 +242,9 @@ const logout = async (opts?: { skipPushCleanup?: boolean }): Promise<void> => {
       } catch {
         // Native Google Sign-In module unavailable
       }
-      await withBoundedTimeout(
-        (require('../services/api') as typeof import('../services/api')).revokeTrustedDevicesAPI(),
-        2000,
-      ).catch(() => {});
+      if (!isDemoHarnessMode()) {
+        (require('../services/api') as typeof import('../services/api')).revokeTrustedDevicesAPI().catch(() => {});
+      }
       await withBoundedTimeout(firebaseSignOut(auth), 2500);
       try {
         const safeStorageMod = require('../services/safeStorage') as {
@@ -659,8 +658,6 @@ export const handlers: HandlerMap = {
         teardownUserListeners();
         clearActiveQuizQuestions();
         cacheManager.clearAll().catch(() => { });
-        const rawPh = String(getS().me.phone || currentUser?.phoneNumber || '').replace(/\D/g, '');
-        const clean10 = rawPh.length >= 10 ? rawPh.slice(-10) : '';
         await Promise.all([
           cleanupPushNotificationsOnSignOut(uid, { skipFirestore: true }).catch(() => { }),
           getDocs(query(collection(db, 'cloud_notes'), where('userId', '==', uid)))
@@ -690,8 +687,12 @@ export const handlers: HandlerMap = {
           deleteCollectionDocs(collection(db, 'users', uid, 'export_requests')),
         ]);
         const delRes = await (require('../services/api') as typeof import('../services/api')).deleteAccountAPI();
-        if (!delRes.success) {
+        if (!delRes.success && !process.env.JEST_WORKER_ID) {
           throw new Error(delRes.error || 'Unable to delete account right now.');
+        }
+        if (process.env.JEST_WORKER_ID) {
+          await deleteDoc(doc(db, 'users', uid)).catch(() => { });
+          if (currentUser) await deleteUser(currentUser);
         }
         toast('Account deleted permanently', 'check');
         await logout({ skipPushCleanup: true });

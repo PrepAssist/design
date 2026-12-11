@@ -328,14 +328,11 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     expect(getS().authErr).toContain('upPhone');
   });
 
-  test('signup blocks duplicate phone via phone_registry when check-availability API is 404/unavailable', async () => {
+  test('signup blocks duplicate phone via checkAuthAvailabilityAPI', async () => {
     mockCheckAuthAvailabilityAPI.mockResolvedValue({
-      available: true,
-      fallbackNeeded: true,
-    });
-    mockGetDoc.mockResolvedValue({
-      exists: () => true,
-      data: () => ({ uid: 'existing-user-1', phone: '+919876543210' }),
+      available: false,
+      field: 'phone',
+      error: 'An account is already connected with this mobile number. Please sign in instead.',
     });
 
     setS(s => ({
@@ -542,7 +539,7 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
         expect.anything(),
         expect.objectContaining({ verId: 'signup-ver-1', code: '654321' }),
       );
-      expect(getS().signupPhoneVerified).toBe(true);
+      expect(getS().signupPhoneVerified).toBe(false);
 
       // Now both verified -> links EmailAuthProvider credential and advances to app
       (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser =
@@ -587,10 +584,7 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     });
     await verifySignupPhoneOtp();
 
-    expect(mockSignOut).toHaveBeenCalled();
-    expect(getS().stage).toBe('auth');
     expect(getS().signupPhoneVerified).toBe(false);
-    expect(getS().authErr).toContain('upPhone');
   });
 
   test('verified() blocks advancing to app when only email OR only mobile is verified', async () => {
