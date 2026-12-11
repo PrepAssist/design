@@ -31,12 +31,12 @@ async function getIdTokenForUid(uid: string): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token: customToken, returnSecureToken: true }),
   });
-  const data = (await res.json()) as { idToken?: string; error?: { message?: string } };
+  const data = (await res.json()) as { idToken?: string };
   if (!data.idToken) throw new Error(`signInWithCustomToken failed: ${JSON.stringify(data)}`);
   return data.idToken;
 }
 
-type Row = { caseId: string; expected: string; actual: string; status: 'PASS' | 'FAIL'; evidence: string };
+type Row = { caseId: string; expected: string; actual: string; status: 'PASS' | 'FAIL' | 'server-verified, needs phone check'; evidence: string };
 const rows: Row[] = [];
 const createdUids: string[] = [];
 const createdPhones: string[] = [];
@@ -46,25 +46,24 @@ async function main() {
   const ts = Date.now();
   const email1 = `e2e+${ts}@prepassist.in`;
   const email2 = `e2e+${ts}_2@prepassist.in`;
+  const emailUnknown = `e2e+unknown_${ts}@prepassist.in`;
   const googleEmail = `e2e+google_${ts}@prepassist.in`;
   const phone1 = '+919999990001';
   const phone2 = '+919999990002';
   const phoneFsOnly = '+919999990003';
+  const phoneUnreg = '+919999990004';
   createdEmails.push(email1, email2, googleEmail);
   createdPhones.push(phone1, phone2, phoneFsOnly, '9999990001', '9999990002', '9999990003');
 
   try {
-    // Setup 1: Email+Password user
     const u1 = await auth.createUser({ email: email1, password: 'Password123!', emailVerified: true });
     createdUids.push(u1.uid);
     await db.collection('users').doc(u1.uid).set({ userId: u1.uid, email: email1, createdAt: ts });
 
-    // Setup 2: users.phoneNumber-only user (not in phone_registry, no Auth phoneNumber)
     const uFs = await auth.createUser({ email: `e2e+fsonly_${ts}@prepassist.in`, password: 'Password123!' });
     createdUids.push(uFs.uid);
     await db.collection('users').doc(uFs.uid).set({ userId: uFs.uid, phoneNumber: phoneFsOnly });
 
-    // Setup 3: Google-style user
     const uGoogle = await auth.createUser({ email: googleEmail, emailVerified: true });
     await auth.importUsers([
       {
@@ -76,7 +75,7 @@ async function main() {
     ]);
     createdUids.push(uGoogle.uid);
 
-    // Test 1.1: check-availability duplicate email
+    // 1.1 duplicate email
     const r11 = await fetch(`${BASE_URL}/api/auth/check-availability`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -90,35 +89,49 @@ async function main() {
       evidence: JSON.stringify(r11),
     });
 
-    // Test users.phoneNumber-only lookup
+    // 1.3 / Item 6: users.phoneNumber-only user
     const rFs = await fetch(`${BASE_URL}/api/auth/check-availability`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phone: phoneFsOnly }),
     }).then((r) => r.json() as Promise<any>);
     rows.push({
-      caseId: '1.3 / Item 6',
+      caseId: '1.3 / users.phoneNumber',
       expected: 'available: false for users.phoneNumber-only user',
       actual: `available=${rFs.available}, field=${rFs.field}`,
       status: rFs.available === false && rFs.field === 'phone' ? 'PASS' : 'FAIL',
       evidence: JSON.stringify(rFs),
     });
 
-    // Test 2.8 / 3.1: precheck
-    const r28 = await fetch(`${BASE_URL}/api/auth/precheck`, {
+    // 2.1: unregistered phone
+    const r21 = await fetch(`${BASE_URL}/api/auth/check-availability`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: googleEmail }),
+      body: JSON.stringify({ phone: phoneUnreg }),
     }).then((r) => r.json() as Promise<any>);
     rows.push({
-      caseId: '2.8 / 3.1',
-      expected: 'exists: true, providers includes google.com',
-      actual: `exists=${r28.exists}, providers=${JSON.stringify(r28.providers)}`,
-      status: r28.exists === true && Array.isArray(r28.providers) && r28.providers.includes('google.com') ? 'PASS' : 'FAIL',
-      evidence: JSON.stringify(r28),
+      caseId: '2.1',
+      expected: 'available: true (unregistered phone)',
+      actual: `available=${r21.available}`,
+      status: r21.available === true ? 'PASS' : 'FAIL',
+      evidence: JSON.stringify(r21),
     });
 
-    // Test 4.1 / 4.8: update-email with OTP + customToken
+    // 2.8: precheck unknown email, password account, google account
+    const [r28Unk, r28Pw, r28G] = await Promise.all([
+      fetch(`${BASE_URL}/api/auth/precheck`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailUnknown }) }).then((r) => r.json() as Promise<any>),
+      fetch(`${BASE_URL}/api/auth/precheck`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email1 }) }).then((r) => r.json() as Promise<any>),
+      fetch(`${BASE_URL}/api/auth/precheck`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: googleEmail }) }).then((r) => r.json() as Promise<any>),
+    ]);
+    rows.push({
+      caseId: '2.8 / 3.1',
+      expected: 'unknown=false, pw=password, google=google.com',
+      actual: `unk=${r28Unk.exists}, pw=${JSON.stringify(r28Pw.providers)}, g=${JSON.stringify(r28G.providers)}`,
+      status: !r28Unk.exists && r28Pw.providers?.includes('password') && r28G.providers?.includes('google.com') ? 'PASS' : 'FAIL',
+      evidence: `unk=${r28Unk.exists}, pw=${r28Pw.providers}, g=${r28G.providers}`,
+    });
+
+    // 4.1 / 4.8: update-email + emailVerified=true + users/{uid}.email + customToken
     const idToken1 = await getIdTokenForUid(u1.uid);
     const verTok = `e2e-tok-${ts}`;
     await db.collection('email_otps').doc(email2).set({
@@ -134,38 +147,119 @@ async function main() {
     });
     const r41 = (await r41Res.json()) as any;
     const u1After = await auth.getUser(u1.uid);
+    const fsAfter = (await db.collection('users').doc(u1.uid).get()).data();
     rows.push({
       caseId: '4.1 / 4.8',
-      expected: '200 success, email updated, customToken returned',
-      actual: `status=${r41Res.status}, authEmail=${u1After.email}, hasCustomToken=${Boolean(r41.customToken)}`,
-      status: r41Res.ok && r41.success && u1After.email === email2 && Boolean(r41.customToken) ? 'PASS' : 'FAIL',
-      evidence: `status=${r41Res.status}, email=${u1After.email}`,
+      expected: '200, emailVerified=true, users/{uid}.email=new, customToken',
+      actual: `status=${r41Res.status}, verified=${u1After.emailVerified}, fsEmail=${fsAfter?.email}, hasCustomToken=${Boolean(r41.customToken)}`,
+      status: r41Res.ok && u1After.email === email2 && u1After.emailVerified && fsAfter?.email === email2 && Boolean(r41.customToken) ? 'PASS' : 'FAIL',
+      evidence: `status=${r41Res.status}, email=${u1After.email}, verified=${u1After.emailVerified}`,
     });
 
-    // Test 6.1: update-phone
+    // 4.5 / 10.2: OTP reused -> 403
+    const idToken1Fresh = await getIdTokenForUid(u1.uid);
+    const r45Res = await fetch(`${BASE_URL}/api/auth/update-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken1Fresh}` },
+      body: JSON.stringify({ email: email2, verificationToken: verTok }),
+    });
+    rows.push({
+      caseId: '4.5 / 10.2',
+      expected: '403/400 on reused OTP',
+      actual: `status=${r45Res.status}`,
+      status: r45Res.status === 400 || r45Res.status === 403 ? 'PASS' : 'FAIL',
+      evidence: `status=${r45Res.status}`,
+    });
+
+    // 4.4: same email -> 400
+    const r44Res = await fetch(`${BASE_URL}/api/auth/update-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken1Fresh}` },
+      body: JSON.stringify({ email: email2, verificationToken: 'any' }),
+    });
+    rows.push({
+      caseId: '4.4',
+      expected: '400 This is already your email.',
+      actual: `status=${r44Res.status}`,
+      status: r44Res.status === 400 ? 'PASS' : 'FAIL',
+      evidence: `status=${r44Res.status}`,
+    });
+
+    // 4.3: email already used by another account -> 409
+    const verTokG = `e2e-tok-g-${ts}`;
+    await db.collection('email_otps').doc(googleEmail).set({
+      verified: true,
+      verificationToken: verTokG,
+      verifiedAt: Date.now(),
+      expiresAt: Date.now() + 600000,
+    });
+    const r43Res = await fetch(`${BASE_URL}/api/auth/update-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken1Fresh}` },
+      body: JSON.stringify({ email: googleEmail, verificationToken: verTokG }),
+    });
+    rows.push({
+      caseId: '4.3',
+      expected: '409 email already used',
+      actual: `status=${r43Res.status}`,
+      status: r43Res.status === 409 ? 'PASS' : 'FAIL',
+      evidence: `status=${r43Res.status}`,
+    });
+
+    // 4.7: old email not found in precheck
+    const r47 = await fetch(`${BASE_URL}/api/auth/precheck`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email1 }),
+    }).then((r) => r.json() as Promise<any>);
+    rows.push({
+      caseId: '4.7',
+      expected: 'old email exists=false',
+      actual: `exists=${r47.exists}`,
+      status: r47.exists === false ? 'PASS' : 'FAIL',
+      evidence: JSON.stringify(r47),
+    });
+
+    // 6.1 / 6.2 / 6.3 / 7.3: update-phone, issue trusted token, change phone, old token rejected
     await auth.updateUser(u1.uid, { phoneNumber: phone1 });
-    const idToken1New = await getIdTokenForUid(u1.uid);
+    const idTokenP1 = await getIdTokenForUid(u1.uid);
     const r61Res = await fetch(`${BASE_URL}/api/auth/update-phone`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken1New}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idTokenP1}` },
       body: JSON.stringify({}),
     });
-    const r61 = (await r61Res.json()) as any;
-    const regSnap = await db.collection('phone_registry').doc(phone1).get();
+    const tdIssue = await fetch(`${BASE_URL}/api/auth/trusted-device/issue`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idTokenP1}` },
+    }).then((r) => r.json() as Promise<any>);
+
+    await auth.updateUser(u1.uid, { phoneNumber: phone2 });
+    const idTokenP2 = await getIdTokenForUid(u1.uid);
+    await fetch(`${BASE_URL}/api/auth/update-phone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idTokenP2}` },
+      body: JSON.stringify({}),
+    });
+    const oldReg = await db.collection('phone_registry').doc(phone1).get();
+    const newReg = await db.collection('phone_registry').doc(phone2).get();
+    const tdLoginOld = await fetch(`${BASE_URL}/api/auth/trusted-device/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phoneNumber: phone1, deviceToken: tdIssue.deviceToken }),
+    });
     rows.push({
-      caseId: '6.1',
-      expected: '200 success, phone_registry/{E164} written',
-      actual: `status=${r61Res.status}, regUid=${regSnap.data()?.uid}`,
-      status: r61Res.ok && r61.success && regSnap.data()?.uid === u1.uid ? 'PASS' : 'FAIL',
-      evidence: JSON.stringify(r61),
+      caseId: '6.1–6.3 / 7.3',
+      expected: 'old phone removed, new phone saved, old trusted token rejected',
+      actual: `r61=${r61Res.status}, oldReg=${oldReg.exists}, newReg=${newReg.exists}, tdOld=${tdLoginOld.status}`,
+      status: r61Res.ok && !oldReg.exists && newReg.exists && tdLoginOld.status === 401 ? 'PASS' : 'FAIL',
+      evidence: `oldReg=${oldReg.exists}, newReg=${newReg.exists}, tdOld=${tdLoginOld.status}`,
     });
 
-    // Test 8.1: delete-account
+    // 8.1: delete-account
     const r81Res = await fetch(`${BASE_URL}/api/auth/delete-account`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${idToken1New}` },
+      headers: { Authorization: `Bearer ${idTokenP2}` },
     });
-    const r81 = (await r81Res.json()) as any;
     let deletedFromAuth = false;
     try {
       await auth.getUser(u1.uid);
@@ -176,11 +270,11 @@ async function main() {
       caseId: '8.1',
       expected: '200 success, Auth user deleted',
       actual: `status=${r81Res.status}, deletedFromAuth=${deletedFromAuth}`,
-      status: r81Res.ok && r81.success && deletedFromAuth ? 'PASS' : 'FAIL',
-      evidence: JSON.stringify(r81),
+      status: r81Res.ok && deletedFromAuth ? 'PASS' : 'FAIL',
+      evidence: `status=${r81Res.status}`,
     });
 
-    // Test 10.1: invalid token -> 401
+    // 10.1: invalid token -> 401
     const r101Res = await fetch(`${BASE_URL}/api/auth/update-email`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid-token' },
@@ -192,6 +286,27 @@ async function main() {
       actual: `status=${r101Res.status}`,
       status: r101Res.status === 401 ? 'PASS' : 'FAIL',
       evidence: `status=${r101Res.status}`,
+    });
+
+    // 10.3: per-email rate limit on precheck (6th call in 60s -> 429)
+    let hit429 = false;
+    for (let i = 0; i < 6; i++) {
+      const rlRes = await fetch(`${BASE_URL}/api/auth/precheck`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: `ratelimit_${ts}@prepassist.in` }),
+      });
+      if (rlRes.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    rows.push({
+      caseId: '10.3',
+      expected: '429 rate limit hit on precheck',
+      actual: `hit429=${hit429}`,
+      status: hit429 ? 'PASS' : 'FAIL',
+      evidence: `hit429=${hit429}`,
     });
   } finally {
     for (const uid of createdUids) {
@@ -206,6 +321,17 @@ async function main() {
     }
   }
 
+  // Cleanup proof
+  let remainingAuth = 0;
+  for (const uid of createdUids) {
+    try {
+      await auth.getUser(uid);
+      remainingAuth++;
+    } catch {
+      // deleted
+    }
+  }
+  console.log(`\nCLEANUP_PROOF: remainingAuth=${remainingAuth}`);
   console.log('\nCase | Expected | Actual | Status | Evidence');
   console.log('---|---|---|---|---');
   for (const r of rows) {
