@@ -287,6 +287,40 @@ async function main() {
       evidence: `status=${r65Res.status}`,
     });
 
+    // 2.2: phone-owner-provider (mid-signup NOT deleted; signin + ownerFound -> deleted + Email/Google/Apple labels)
+    const uTemp = await auth.createUser({ phoneNumber: phone1 });
+    createdUids.push(uTemp.uid);
+    const idTokenTemp = await getIdTokenForUid(uTemp.uid);
+    const uOwner = await auth.createUser({ email: `e2e+owner_${ts}@prepassist.in`, password: 'Password123!' });
+    createdUids.push(uOwner.uid);
+    await db.collection('users').doc(uOwner.uid).set({ userId: uOwner.uid, phoneNumber: phone1, authProvider: 'google' });
+
+    const r22Signup = await fetch(`${BASE_URL}/api/auth/phone-owner-provider`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idTokenTemp}` },
+      body: JSON.stringify({ flow: 'signup' }),
+    }).then((r) => r.json() as Promise<any>);
+
+    const r22Signin = await fetch(`${BASE_URL}/api/auth/phone-owner-provider`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idTokenTemp}` },
+      body: JSON.stringify({ flow: 'signin' }),
+    }).then((r) => r.json() as Promise<any>);
+
+    let tempDeleted = false;
+    try {
+      await auth.getUser(uTemp.uid);
+    } catch {
+      tempDeleted = true;
+    }
+    rows.push({
+      caseId: '2.2',
+      expected: 'signup: not deleted; signin: Google label + temp deleted',
+      actual: `signupDel=${r22Signup.deletedTempUser}, label=${r22Signin.methodLabel}, tempDel=${tempDeleted}`,
+      status: !r22Signup.deletedTempUser && r22Signin.methodLabel === 'Google' && tempDeleted ? 'PASS' : 'FAIL',
+      evidence: JSON.stringify({ r22Signup, r22Signin, tempDeleted }),
+    });
+
     // 8.1: delete-account
     const r81Res = await fetch(`${BASE_URL}/api/auth/delete-account`, {
       method: 'POST',

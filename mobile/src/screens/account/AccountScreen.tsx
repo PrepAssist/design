@@ -246,6 +246,11 @@ function AccountScreen(): React.JSX.Element {
         toast('Enter a valid 10-digit mobile number.', 'x');
         return;
       }
+      const currentDigits = (phone || '').replace(/\D/g, '').slice(-10);
+      if (currentDigits && digits === currentDigits) {
+        toast('This is already your number.', 'x');
+        return;
+      }
       setChangeBusy(true);
       try {
         const id = await sendPhoneVerificationCode(`+91${digits}`, true);
