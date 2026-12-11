@@ -1516,7 +1516,7 @@ export function startBootstrap(): () => void {
         const hasLegacyAuth = hasLegacyRes.status === 'fulfilled' ? hasLegacyRes.value : false;
         if (done === 'true' || hasLegacyAuth) {
           if (getS().stage === null || getS().stage === 'book') {
-            setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
+            setS(s => ({ authSigning: 0, authF: { ...s.authF, inEmail: '', inPw: '' } }));
             go('auth');
           }
         } else if (getS().stage === null) {
@@ -1695,7 +1695,7 @@ export function startBootstrap(): () => void {
           const userSnap = await getDoc(doc(db, 'users', currentUser.uid)).catch(() => null);
           if (userSnap && !userSnap.exists()) {
             await signOut(auth).catch(() => {});
-            setS(s => ({ authF: { ...s.authF, inEmail: '', inPw: '' } }));
+            setS(s => ({ authSigning: 0, authF: { ...s.authF, inEmail: '', inPw: '' } }));
             go('auth');
             toast('Please complete both Email and Mobile verification to create your account.', 'x');
             return;

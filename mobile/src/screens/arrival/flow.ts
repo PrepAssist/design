@@ -857,6 +857,8 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
           toast(toFriendlyError(err, 'Verification session expired. Request a new code.'), 'x');
           setS({ loginPhoneStep: 'input' });
           return;
+        } finally {
+          setS(s => ({ authSigning: Math.max(0, s.authSigning - 1) }));
         }
       }
       setS({ loginPhoneStep: 'input' });
@@ -891,6 +893,8 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
       await completeLiveLogin(cred.user, 'phone', profileInfo);
     } catch (err) {
       toast(toFriendlyError(err, 'Incorrect verification code. Please try again.'), 'x');
+    } finally {
+      setS(s => ({ authSigning: Math.max(0, s.authSigning - 1) }));
     }
     return;
   }
@@ -963,8 +967,12 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
       setS(s => ({ user: { ...s.user, name: n, first: n.split(' ')[0] } }));
     }
     setS(s => ({ authSigning: s.authSigning + 1 }));
-    await wait(1300);
-    go('verify');
+    try {
+      await wait(1300);
+      go('verify');
+    } finally {
+      setS(s => ({ authSigning: Math.max(0, s.authSigning - 1) }));
+    }
     return;
   }
 
@@ -1114,6 +1122,8 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
     }
   } catch (err) {
     toast(toFriendlyError(err, 'Authentication failed. Check your credentials.'), 'x');
+  } finally {
+    setS(s => ({ authSigning: Math.max(0, s.authSigning - 1) }));
   }
 }
 
