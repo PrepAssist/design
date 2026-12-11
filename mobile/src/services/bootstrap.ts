@@ -19,7 +19,7 @@ import { hasNativeModule } from './nativeAvailability';
 import safeStorage from './safeStorage';
 import { cacheManager } from './cacheManager';
 import { getS, setS, useStore } from '../store';
-import { closeSheet, go, openSheet, setPlanTheme, toast } from '../navigation/nav';
+import { closeSheet, go, setPlanTheme, toast } from '../navigation/nav';
 import type { Me, Payment } from '../store/slices/account';
 import { FOLDERS as CORE_FOLDERS } from '../data/tracker';
 import {
@@ -531,10 +531,7 @@ function clearHydrateTimers(): void {
   activeHydrateCancelers.clear();
 }
 
-let autoOpenedAccountThisSession = false;
-
 export function teardownUserListeners(): void {
-  autoOpenedAccountThisSession = false;
   clearHydrateTimers();
   hydrateInFlight.clear();
   caFetchInFlight.clear();
@@ -1161,10 +1158,6 @@ function attachUserListeners(uid: string): void {
           signupPhone: rawPhone,
           signupPhoneVerified: Boolean(auth.currentUser?.phoneNumber),
         });
-      }
-      if (profileIncomplete && !autoOpenedAccountThisSession && sAfterSnap.stage === 'app' && sAfterSnap.sheet.key !== 'account') {
-        autoOpenedAccountThisSession = true;
-        openSheet('account');
       }
       setShareProfileResolved(true);
       notifyLiveHydration();
