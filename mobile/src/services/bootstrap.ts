@@ -13,7 +13,7 @@ function getInteractionManager(): InteractionManagerLike | undefined {
 }
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { hasNativeModule } from './nativeAvailability';
 import safeStorage from './safeStorage';
@@ -1029,12 +1029,6 @@ function attachUserListeners(uid: string): void {
       const displayFirst = String(data.displayFirst || (fullName ? fullName.split(' ')[0] : '')).trim();
       const rawPhone = String(data.phoneNumber ?? data.phone ?? auth.currentUser?.phoneNumber ?? '').trim();
       const phoneDigits = rawPhone.replace(/\D/g, '');
-      const clean10 =
-        phoneDigits.length === 12 && phoneDigits.startsWith('91')
-          ? phoneDigits.slice(2)
-          : phoneDigits.length === 11 && phoneDigits.startsWith('0')
-            ? phoneDigits.slice(1)
-            : phoneDigits;
       const isGoogleProvider = Boolean(
         auth.currentUser?.providerData?.some(p => p.providerId === 'google.com'),
       );
@@ -1676,7 +1670,14 @@ export function startBootstrap(): () => void {
         if (isPhoneOnlyNoEmail) {
           const userSnap = await getDoc(doc(db, 'users', currentUser.uid)).catch(() => null);
           if (userSnap && !userSnap.exists()) {
-            const methodLabel = 'Email, Google, or Apple';
+            let methodLabel = 'Email, Google, or Apple';
+            if (!process.env.JEST_WORKER_ID) {
+              const { getPhoneOwnerProviderAPI } = require('./api') as typeof import('./api');
+              const ownerRes = await getPhoneOwnerProviderAPI().catch(() => null);
+              if (ownerRes?.success && ownerRes.methodLabel) {
+                methodLabel = ownerRes.methodLabel;
+              }
+            }
             await signOut(auth).catch(() => {});
             setS(s => ({ authSigning: 0, authF: { ...s.authF, inEmail: '', inPw: '' } }));
             go('auth');

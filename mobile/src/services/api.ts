@@ -1665,7 +1665,7 @@ export async function precheckEmailAPI(email: string): Promise<{
   }
 }
 
-export async function revokeTrustedDevicesAPI(): Promise<{ success: boolean }> {
+export async function revokeTrustedDevicesAPI(deviceToken?: string): Promise<{ success: boolean }> {
   try {
     const token = await auth.currentUser?.getIdToken(false);
     if (!token) return { success: false };
@@ -1673,7 +1673,11 @@ export async function revokeTrustedDevicesAPI(): Promise<{ success: boolean }> {
       `${WEBSITE_BASE_URL}/api/auth/trusted-device/revoke`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(deviceToken ? { deviceToken } : {}),
       },
       8000,
     );
@@ -1706,6 +1710,28 @@ export async function deleteAccountAPI(): Promise<{ success: boolean; error?: st
       return { success: false, error: err.message };
     }
     return { success: false, error: 'Could not delete account on server.' };
+  }
+}
+
+export async function getPhoneOwnerProviderAPI(): Promise<{
+  success: boolean;
+  methodLabel?: string;
+}> {
+  try {
+    const token = await auth.currentUser?.getIdToken(false);
+    if (!token) return { success: false };
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/phone-owner-provider`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      8000,
+    );
+    const data = (await res.json().catch(() => ({}))) as { success?: boolean; methodLabel?: string };
+    return { success: Boolean(res.ok && data.success), methodLabel: data.methodLabel };
+  } catch {
+    return { success: false };
   }
 }
 
