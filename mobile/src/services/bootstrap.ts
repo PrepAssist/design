@@ -1687,10 +1687,21 @@ export function startBootstrap(): () => void {
         if (isPhoneOnlyNoEmail) {
           const userSnap = await getDoc(doc(db, 'users', currentUser.uid)).catch(() => null);
           if (userSnap && !userSnap.exists()) {
+            let methodLabel = 'Email, Google, or Apple';
+            const digits = (currentUser.phoneNumber || '').replace(/\D/g, '').slice(-10);
+            if (digits.length === 10) {
+              const regSnap = await getDoc(doc(db, 'phone_registry', digits)).catch(() => null);
+              const ownerUid = regSnap?.exists() ? (regSnap.data()?.uid as string | undefined) : undefined;
+              const ownerSnap = ownerUid ? await getDoc(doc(db, 'users', ownerUid)).catch(() => null) : null;
+              const prov = String(ownerSnap?.data()?.authProvider || ownerSnap?.data()?.provider || '').toLowerCase();
+              if (prov.includes('google')) methodLabel = 'Google';
+              else if (prov.includes('apple')) methodLabel = 'Apple';
+              else if (prov.includes('password') || prov.includes('email')) methodLabel = 'Email';
+            }
             await signOut(auth).catch(() => {});
             setS(s => ({ authSigning: 0, authF: { ...s.authF, inEmail: '', inPw: '' } }));
             go('auth');
-            toast('This number is registered with an email, Google, or Apple account. Sign in with that method once, then verify your phone in Account Details.', 'x');
+            toast(`This phone number is saved on your ${methodLabel} account, but hasn't been OTP-verified yet. Sign in with ${methodLabel} and verify it in Account Details first.`, 'x');
             return;
           }
         }
