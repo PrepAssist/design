@@ -14,6 +14,10 @@ jest.mock('../../services/firebase', () => ({
   db: {},
 }));
 
+const mockSendPasswordResetEmail = jest.fn();
+const mockVerifyBeforeUpdateEmail = jest.fn();
+const mockCreateUserWithEmailAndPassword = jest.fn();
+
 jest.mock('firebase/auth', () => ({
   EmailAuthProvider: { credential: (em: string, pw: string) => ({ providerId: 'password', em, pw }) },
   GoogleAuthProvider: { credential: (tok: string) => ({ providerId: 'google.com', idToken: tok }) },
@@ -22,13 +26,14 @@ jest.mock('firebase/auth', () => ({
     credential: (opts: unknown) => ({ providerId: 'apple.com', ...(opts as object) }),
   })),
   PhoneAuthProvider: { credential: (verId: string, code: string) => ({ verId, code }) },
-  sendPasswordResetEmail: jest.fn(),
+  createUserWithEmailAndPassword: (...args: unknown[]) => mockCreateUserWithEmailAndPassword(...args),
+  sendPasswordResetEmail: (...args: unknown[]) => mockSendPasswordResetEmail(...args),
   signInWithCredential: (...args: unknown[]) => mockSignInWithCredential(...args),
   signInWithCustomToken: (...args: unknown[]) => mockSignInWithCustomToken(...args),
   signInWithEmailAndPassword: (...args: unknown[]) => mockSignInWithEmailAndPassword(...args),
   signOut: (...args: unknown[]) => mockSignOut(...args),
   updateProfile: (...args: unknown[]) => mockUpdateProfile(...args),
-  verifyBeforeUpdateEmail: jest.fn(),
+  verifyBeforeUpdateEmail: (...args: unknown[]) => mockVerifyBeforeUpdateEmail(...args),
 }));
 
 const mockGetDoc = jest.fn();
@@ -129,8 +134,11 @@ jest.mock('../../services/singular', () => ({
 }));
 
 import {
+  __resetFlowTimers,
+  authTab,
   checkSignupIdentifierAvailability,
   detectIdentifierType,
+  emailSave,
   formatPhoneE164,
   isValidIndianMobile,
   normalizePhoneDigits,
@@ -142,10 +150,21 @@ import {
   verifySignupPhoneOtp,
 } from './flow';
 import AuthStage from './AuthStage';
+import ForgotSheet from '../../sheets/arrival/ForgotSheet';
+import AccountSheet from '../../sheets/account/AccountSheet';
+import { __resetNavTimers, closeAllPages } from '../../navigation/nav';
 import { getS, resetStore, setS } from '../../store';
 import { Txt } from '../../theme/Txt';
 
 describe('dashboard auth parity (smart login, availability pre-check, social phone gate)', () => {
+  afterEach(() => {
+    __resetFlowTimers();
+    closeAllPages(true);
+    __resetNavTimers();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockStorage.clear();
@@ -158,6 +177,19 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     mockSendEmailOtpAPI.mockResolvedValue({ success: true });
     mockVerifyEmailOtpAPI.mockResolvedValue({ success: true, verificationToken: 'email-tok-1' });
     mockCompleteSignupAPI.mockResolvedValue({ success: true });
+    mockSendPasswordResetEmail.mockResolvedValue(undefined);
+    mockVerifyBeforeUpdateEmail.mockResolvedValue(undefined);
+    mockCreateUserWithEmailAndPassword.mockResolvedValue({
+      user: {
+        uid: 'u-created-1',
+        email: 'new@prepassist.in',
+        displayName: '',
+        emailVerified: false,
+        providerData: [{ providerId: 'password' }],
+        reload: jest.fn().mockResolvedValue(undefined),
+      },
+    });
+    __resetFlowTimers();
     (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = null;
   });
 
@@ -612,5 +644,253 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     expect(getS().stage).toBe('verify');
     expect(getS().signupVerificationId).toBe('');
     expect(getS().toast.msg).toContain('auth/app-not-authorized');
+  });
+
+  test('dual-OTP signup starts both resendN & smsResendN (30s) and authTab clears smsResendT', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCheckAuthAvailabilityAPI.mockResolvedValue({ available: true });
+      mockVerifyPhoneNumber.mockReturnValue({
+        on: (_ev: string, cb: (snap: { state: string; verificationId: string }) => void) => {
+          cb({ state: 'sent', verificationId: 'signup-ver-cooldown' });
+        },
+      });
+      setS(s => ({
+        stage: 'auth',
+        authMode: 'up',
+        authF: {
+          ...s.authF,
+          upName: 'Priya Nair',
+          upPhone: '9876543210',
+          upEmail: 'priya@prepassist.in',
+          upPw: 'Strong@123',
+          upPw2: 'Strong@123',
+        },
+      }));
+      await submitAuth('up');
+      expect(getS().resendN).toBe(30);
+      expect(getS().smsResendN).toBe(30);
+
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(getS().resendN).toBe(28);
+      expect(getS().smsResendN).toBe(28);
+
+      // Switching authTab clears smsResendT and resets smsResendN to 0
+      authTab('in');
+      expect(getS().smsResendN).toBe(0);
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(getS().smsResendN).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('verified() calls auth.currentUser.reload() on re-login Email OTP verification (no pendingSignup)', async () => {
+    jest.useFakeTimers();
+    try {
+      const reloadMock = jest.fn().mockResolvedValue(undefined);
+      const existingUnverifiedUser = {
+        uid: 'u-relogin-1',
+        email: 'relogin@prepassist.in',
+        emailVerified: false,
+        phoneNumber: '+919876543210',
+        providerData: [{ providerId: 'password' }],
+        reload: reloadMock,
+      };
+      (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser =
+        existingUnverifiedUser;
+      setS(s => ({
+        stage: 'verify',
+        user: { ...s.user, email: 'relogin@prepassist.in' },
+        signupEmailVerified: true,
+        signupEmailToken: 'email-tok-relogin',
+        signupPhone: '+919876543210',
+        signupPhoneVerified: true,
+      }));
+      const p = verified();
+      await jest.advanceTimersByTimeAsync(1000);
+      await p;
+      expect(reloadMock).toHaveBeenCalledTimes(1);
+      expect(mockCompleteSignupAPI).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'relogin@prepassist.in',
+          emailVerificationToken: 'email-tok-relogin',
+        }),
+      );
+      expect(getS().vfDone).toBe(true);
+      expect(getS().stage).toBe('app');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('emailSave() updates pendingSignup via sendEmailOtpAPI vs live verifyBeforeUpdateEmail when no pendingSignup', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCheckAuthAvailabilityAPI.mockResolvedValue({ available: true });
+      mockVerifyPhoneNumber.mockReturnValue({
+        on: (_ev: string, cb: (snap: { state: string; verificationId: string }) => void) => {
+          cb({ state: 'sent', verificationId: 'ver-email-chg' });
+        },
+      });
+      setS(s => ({
+        stage: 'auth',
+        authMode: 'up',
+        authF: {
+          ...s.authF,
+          upName: 'Meera Iyer',
+          upPhone: '9876543210',
+          upEmail: 'first@prepassist.in',
+          upPw: 'Strong@123',
+          upPw2: 'Strong@123',
+        },
+      }));
+      await submitAuth('up');
+      mockSendEmailOtpAPI.mockClear();
+
+      // Even if a temporary phone-only auth user exists, pendingSignup routes emailSave via sendEmailOtpAPI
+      (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = {
+        uid: 'temp-phone-user',
+        email: null,
+        providerData: [{ providerId: 'phone' }],
+      };
+      setS({ newEmail: 'corrected@prepassist.in', signupEmailVerified: true, signupEmailToken: 'old-tok' });
+      await emailSave();
+
+      expect(mockCheckAuthAvailabilityAPI).toHaveBeenCalledWith({ email: 'corrected@prepassist.in' });
+      expect(mockVerifyBeforeUpdateEmail).not.toHaveBeenCalled();
+      expect(mockSendEmailOtpAPI).toHaveBeenCalledWith({
+        email: 'corrected@prepassist.in',
+        fullName: 'Meera Iyer',
+        purpose: 'signup',
+      });
+      expect(getS().user.email).toBe('corrected@prepassist.in');
+      expect(getS().authF.upEmail).toBe('corrected@prepassist.in');
+      expect(getS().signupEmailVerified).toBe(false);
+      expect(getS().resendN).toBe(30);
+
+      // Reset pendingSignup -> live user falls back to verifyBeforeUpdateEmail
+      __resetFlowTimers();
+      const liveUser = { uid: 'u-live-em', email: 'old@prepassist.in', providerData: [{ providerId: 'password' }] };
+      (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = liveUser;
+      setS({ newEmail: 'live2@prepassist.in' });
+      await emailSave();
+      expect(mockVerifyBeforeUpdateEmail).toHaveBeenCalledWith(liveUser, 'live2@prepassist.in');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('ForgotSheet ignores phone number in authF.inEmail, validates email, and disables CTA when authBusy', async () => {
+    (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = {
+      email: 'fallback@prepassist.in',
+    };
+    setS(s => ({ authF: { ...s.authF, inEmail: '9876543210' }, authBusy: false }));
+    let r!: ReactTestRenderer.ReactTestRenderer;
+    testAct(() => {
+      r = ReactTestRenderer.create(React.createElement(ForgotSheet));
+    });
+    const input = r.root.findByProps({ testID: 'sheet.forgot.email' });
+    expect(input.props.value).toBe('fallback@prepassist.in');
+
+    // Invalid email shows inline error and does NOT call sendPasswordResetEmail
+    testAct(() => {
+      input.props.onChangeText('not-valid');
+    });
+    const sendBtn = r.root.findByProps({ testID: 'sheet.forgot.send' });
+    testAct(() => {
+      sendBtn.props.onPress();
+    });
+    expect(r.root.findAllByProps({ testID: 'sheet.forgot.error' }).length).toBeGreaterThan(0);
+    expect(mockSendPasswordResetEmail).not.toHaveBeenCalled();
+
+    // authBusy disables CTA
+    testAct(() => {
+      setS({ authBusy: true });
+    });
+    expect(r.root.findByProps({ testID: 'sheet.forgot.send' }).props.disabled).toBe(true);
+
+    // Valid email sends password reset
+    testAct(() => {
+      setS({ authBusy: false });
+      input.props.onChangeText('valid@prepassist.in');
+    });
+    await testAct(async () => {
+      r.root.findByProps({ testID: 'sheet.forgot.send' }).props.onPress();
+      await Promise.resolve();
+    });
+    expect(mockSendPasswordResetEmail).toHaveBeenCalledWith(
+      expect.anything(),
+      'valid@prepassist.in',
+      { url: 'https://dashboard.prepassist.in/login?source=mobile' },
+    );
+    testAct(() => {
+      r.unmount();
+    });
+  });
+
+  test('AccountSheet starts 30s resendCooldown after sending SMS OTP and guards rapid resends', async () => {
+    jest.useFakeTimers();
+    const { NativeModules } = require('react-native') as { NativeModules: Record<string, unknown> };
+    const prevRnfb = NativeModules.RNFBAuthModule;
+    NativeModules.RNFBAuthModule = {};
+    try {
+      (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser = {
+        uid: 'u-acc-otp',
+        email: 'acc@prepassist.in',
+        phoneNumber: null,
+        providerData: [{ providerId: 'google.com' }],
+      };
+      mockCheckAuthAvailabilityAPI.mockResolvedValue({ available: true });
+      mockVerifyPhoneNumber.mockReturnValue({
+        on: (_ev: string, cb: (snap: { state: string; verificationId: string }) => void) => {
+          cb({ state: 'sent', verificationId: 'acc-ver-1' });
+        },
+      });
+      setS(s => ({
+        user: { ...s.user, name: 'Ananya', email: 'acc@prepassist.in' },
+        me: { ...s.me, phone: '' },
+      }));
+
+      let r!: ReactTestRenderer.ReactTestRenderer;
+      testAct(() => {
+        r = ReactTestRenderer.create(React.createElement(AccountSheet));
+      });
+      const phoneInput = r.root.findByProps({ testID: 'sheet.account.phone' });
+      testAct(() => {
+        phoneInput.props.onChangeText('9876543210');
+      });
+
+      const sendOtpBtn = r.root.findByProps({ testID: 'sheet.account.sendOtp' });
+      await testAct(async () => {
+        await sendOtpBtn.props.onPress();
+        await Promise.resolve();
+      });
+
+      const resendBtn = r.root.findByProps({ testID: 'sheet.account.resendOtp' });
+      expect(resendBtn.props.label).toBe('Resend OTP in 30s');
+      expect(resendBtn.props.disabled).toBe(true);
+
+      // Tapping resend during cooldown is ignored
+      await testAct(async () => {
+        await resendBtn.props.onPress();
+      });
+      expect(mockVerifyPhoneNumber).toHaveBeenCalledTimes(1);
+
+      // After 30s cooldown expires, resend becomes enabled
+      await testAct(async () => {
+        await jest.advanceTimersByTimeAsync(30_000);
+      });
+      const resendBtnAfter = r.root.findByProps({ testID: 'sheet.account.resendOtp' });
+      expect(resendBtnAfter.props.label).toBe('Resend OTP');
+      expect(resendBtnAfter.props.disabled).toBe(false);
+
+      testAct(() => {
+        r.unmount();
+      });
+    } finally {
+      NativeModules.RNFBAuthModule = prevRnfb;
+      jest.useRealTimers();
+    }
   });
 });

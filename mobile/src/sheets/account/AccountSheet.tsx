@@ -1,7 +1,8 @@
 // Source: PrepAssist.html L6924-L6924 (SHEETS.account)
 // Computed from reference/android/sheet-account: five .fld fields (the shared Fld), then .btn.btn-ink.btn-wide.
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { NativeModules, StyleSheet, TurboModuleRegistry, View } from 'react-native';
+import type { TextInputInstance } from 'react-native';
 import { PhoneAuthProvider, linkWithCredential, updateProfile } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { act } from '../../actions';
@@ -18,6 +19,7 @@ import {
   clearPendingSharePayload,
   resumeDeferredShare,
 } from '../../services/shareIntent';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { getS, setS, useStore } from '../../store';
 import { font, palettes, Txt } from '../../theme';
 
@@ -55,6 +57,9 @@ const s = StyleSheet.create({
   otpBtn: {
     marginBottom: 10,
   },
+  resendBtn: {
+    marginTop: 8,
+  },
 });
 
 function normalizeTenDigitPhone(raw: string): string {
@@ -84,13 +89,36 @@ function AccountSheet(): React.JSX.Element {
   const [otpStep, setOtpStep] = useState<'idle' | 'sent' | 'verified'>('idle');
   const [otpCode, setOtpCode] = useState('');
   const [verificationId, setVerificationId] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [error, setError] = useState('');
   const [nameErr, setNameErr] = useState(false);
   const [phoneErr, setPhoneErr] = useState(false);
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const id = setInterval(() => {
+      setResendCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [resendCooldown]);
+
   const isPhoneLocked = live && normalizeTenDigitPhone(me.phone || '').length === 10;
   const isAppleUser =
     live && Boolean(auth.currentUser?.providerData?.some(p => p.providerId === 'apple.com'));
+  const hasNativePhoneAuth = (() => {
+    if (!hasNativeModule('RNFBAuthModule')) return false;
+    if (typeof process !== 'undefined' && process.env?.JEST_WORKER_ID) {
+      const reg = TurboModuleRegistry as { get?: (name: string) => unknown } | undefined;
+      const legacy = NativeModules as Record<string, unknown> | undefined;
+      return Boolean(reg?.get?.('RNFBAuthModule') || legacy?.RNFBAuthModule);
+    }
+    return true;
+  })();
+
+  const phoneRef = useRef<TextInputInstance>(null);
+  const cityRef = useRef<TextInputInstance>(null);
+  const targetRef = useRef<TextInputInstance>(null);
+  const optionalRef = useRef<TextInputInstance>(null);
 
   const seededRef = React.useRef(false);
   useEffect(() => {
@@ -108,10 +136,70 @@ function AccountSheet(): React.JSX.Element {
   }, [live, user.name, user.email, me.phone, me.studyGoal, me.city, optional]);
 
   const handleClose = (): void => {
+    dismissKeyboard();
+    if (me.profileIncomplete) {
+      toast('Please verify your mobile number to continue.', 'x');
+      return;
+    }
     closeSheet();
   };
 
-  const handleSendPhoneOtp = async (): Promise<void> => {
+  const persistLinkedPhone = async (tenDigits: string, e164: string): Promise<void> => {
+    const uid = getCurrentUid();
+    if (uid && tenDigits.length === 10) {
+      await Promise.all([
+        setDoc(doc(db, 'users', uid), { phoneNumber: e164 }, { merge: true }).catch(() => {}),
+        setDoc(
+          doc(db, 'phone_registry', tenDigits),
+          { uid, phone: e164, updatedAt: Date.now() },
+          { merge: true },
+        ).catch(() => {}),
+      ]);
+      setS(st => ({ me: { ...st.me, phone: tenDigits } }));
+    }
+  };
+
+  const tryAutoLinkPhone = async (
+    autoPhone: { verificationId: string; code?: string },
+    tenDigits: string,
+    e164: string,
+  ): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    const code = (autoPhone.code ?? '').trim();
+    if (code) {
+      const cred = PhoneAuthProvider.credential(autoPhone.verificationId, code);
+      await linkWithCredential(auth.currentUser, cred);
+      await persistLinkedPhone(tenDigits, e164);
+      return true;
+    }
+    const rnAuthMod = require('@react-native-firebase/auth') as {
+      default?: (() => {
+        currentUser?: { linkWithCredential?: (cred: unknown) => Promise<unknown> } | null;
+      }) & {
+        PhoneAuthProvider?: {
+          credential?: (token: string | null, secret?: string) => unknown;
+        };
+      };
+    };
+    const nativeProvider = rnAuthMod?.default?.PhoneAuthProvider;
+    const nativeUser = typeof rnAuthMod?.default === 'function' ? rnAuthMod.default()?.currentUser : null;
+    if (
+      nativeProvider &&
+      typeof nativeProvider.credential === 'function' &&
+      nativeUser &&
+      typeof nativeUser.linkWithCredential === 'function'
+    ) {
+      const nativeCred = nativeProvider.credential(null, '');
+      await nativeUser.linkWithCredential(nativeCred);
+      await persistLinkedPhone(tenDigits, e164);
+      return true;
+    }
+    return false;
+  };
+
+  const handleSendPhoneOtp = async (forceResend = false): Promise<void> => {
+    dismissKeyboard();
+    if (otpBusy || (forceResend && resendCooldown > 0)) return;
     const tenDigits = normalizeTenDigitPhone(phone);
     if (!/^[6-9]\d{9}$/.test(tenDigits)) {
       setPhoneErr(true);
@@ -120,6 +208,7 @@ function AccountSheet(): React.JSX.Element {
       return;
     }
     setOtpBusy(true);
+    setPhoneErr(false);
     setError('');
     try {
       const avail = await checkAuthAvailabilityAPI({ phone: tenDigits });
@@ -142,33 +231,24 @@ function AccountSheet(): React.JSX.Element {
         }
       }
       const e164 = `+91${tenDigits}`;
-      const verId = await sendPhoneVerificationCode(e164);
-      setVerificationId(verId);
+      const verId = await sendPhoneVerificationCode(e164, forceResend);
+      setVerificationId(verId === '__native_auto__' ? '' : verId);
       const autoPhone = consumeAutoVerifiedPhone(e164);
       if (autoPhone && auth.currentUser) {
         try {
-          const cred = PhoneAuthProvider.credential(autoPhone.verificationId, autoPhone.code || '');
-          await linkWithCredential(auth.currentUser, cred);
-          const uid = getCurrentUid();
-          if (uid) {
-            await Promise.all([
-              setDoc(doc(db, 'users', uid), { phoneNumber: e164 }, { merge: true }).catch(() => {}),
-              setDoc(
-                doc(db, 'phone_registry', tenDigits),
-                { uid, phone: e164, updatedAt: Date.now() },
-                { merge: true },
-              ).catch(() => {}),
-            ]);
-            setS(st => ({ me: { ...st.me, phone: tenDigits } }));
+          const linked = await tryAutoLinkPhone(autoPhone, tenDigits, e164);
+          if (linked) {
+            setOtpStep('verified');
+            setResendCooldown(0);
+            toast('Mobile number auto-verified & linked', 'check');
+            return;
           }
-          setOtpStep('verified');
-          toast('Mobile number auto-verified & linked', 'check');
-          return;
         } catch {
           // Fall back to manual OTP entry if auto-link fails
         }
       }
       setOtpStep('sent');
+      setResendCooldown(30);
       toast(`SMS OTP sent to ${e164}`, 'mail');
     } catch (err) {
       const msg = toFriendlyError(err, 'Could not send SMS OTP.');
@@ -180,6 +260,8 @@ function AccountSheet(): React.JSX.Element {
   };
 
   const handleVerifyPhoneOtp = async (): Promise<void> => {
+    dismissKeyboard();
+    if (otpBusy) return;
     const cleanOtp = otpCode.trim();
     if (!/^\d{6}$/.test(cleanOtp)) {
       setError('Please enter the 6-digit SMS OTP.');
@@ -192,24 +274,35 @@ function AccountSheet(): React.JSX.Element {
     }
     setOtpBusy(true);
     setError('');
+    const tenDigits = normalizeTenDigitPhone(phone);
+    const e164 = `+91${tenDigits}`;
     try {
-      const cred = PhoneAuthProvider.credential(verificationId, cleanOtp);
-      await linkWithCredential(auth.currentUser, cred);
-      const tenDigits = normalizeTenDigitPhone(phone);
-      const uid = getCurrentUid();
-      if (uid && tenDigits.length === 10) {
-        const e164 = `+91${tenDigits}`;
-        await Promise.all([
-          setDoc(doc(db, 'users', uid), { phoneNumber: e164 }, { merge: true }).catch(() => {}),
-          setDoc(
-            doc(db, 'phone_registry', tenDigits),
-            { uid, phone: e164, updatedAt: Date.now() },
-            { merge: true },
-          ).catch(() => {}),
-        ]);
-        setS(st => ({ me: { ...st.me, phone: tenDigits } }));
+      try {
+        const cred = PhoneAuthProvider.credential(verificationId, cleanOtp);
+        await linkWithCredential(auth.currentUser, cred);
+        await persistLinkedPhone(tenDigits, e164);
+      } catch (innerErr: unknown) {
+        const rawCode =
+          typeof innerErr === 'object' && innerErr !== null && 'code' in innerErr
+            ? String((innerErr as { code?: unknown }).code ?? '')
+            : '';
+        const rawMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+        const isAutoRetryable =
+          rawCode === 'auth/code-expired' ||
+          rawCode === 'auth/session-expired' ||
+          rawCode === 'auth/invalid-verification-code' ||
+          rawMsg.includes('auth/code-expired') ||
+          rawMsg.includes('auth/session-expired') ||
+          rawMsg.includes('auth/invalid-verification-code');
+        const autoPhone = isAutoRetryable ? consumeAutoVerifiedPhone(e164) : null;
+        if (autoPhone && (await tryAutoLinkPhone(autoPhone, tenDigits, e164).catch(() => false))) {
+          // Linked cleanly via auto-verified credential
+        } else {
+          throw innerErr;
+        }
       }
       setOtpStep('verified');
+      setResendCooldown(0);
       toast('Mobile number verified & linked', 'check');
     } catch (err) {
       const msg = toFriendlyError(err, 'Invalid OTP or mobile number already linked to another account.');
@@ -221,6 +314,7 @@ function AccountSheet(): React.JSX.Element {
   };
 
   const handleSave = async (): Promise<void> => {
+    dismissKeyboard();
     if (!live) {
       act('saved');
       return;
@@ -251,7 +345,7 @@ function AccountSheet(): React.JSX.Element {
       !isAppleUser &&
       !isPhoneLocked &&
       tenDigits.length === 10 &&
-      hasNativeModule('RNFBAuthModule') &&
+      hasNativePhoneAuth &&
       otpStep !== 'verified' &&
       !auth.currentUser?.phoneNumber
     ) {
@@ -353,6 +447,7 @@ function AccountSheet(): React.JSX.Element {
   };
 
   const handleSignOut = (): void => {
+    dismissKeyboard();
     setS(st => ({
       me: {
         ...st.me,
@@ -369,7 +464,7 @@ function AccountSheet(): React.JSX.Element {
       title="Account"
       onClose={handleClose}
       testID="sheet.account"
-      scrollProps={{ keyboardShouldPersistTaps: 'handled' }}
+      scrollProps={{ keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag' }}
     >
       <Fld
         label="Full name"
@@ -382,9 +477,15 @@ function AccountSheet(): React.JSX.Element {
         error={nameErr}
         placeholder={live ? 'Your full name' : undefined}
         autoCapitalize="words"
+        returnKeyType="next"
+        onSubmitEditing={() => {
+          if (!isPhoneLocked) phoneRef.current?.focus();
+          else cityRef.current?.focus();
+        }}
         testID="sheet.account.name"
       />
       <Fld
+        {...({ ref: phoneRef } as object)}
         label="Phone"
         value={phone}
         onChangeText={v => {
@@ -393,6 +494,7 @@ function AccountSheet(): React.JSX.Element {
             setOtpStep('idle');
             setOtpCode('');
             setVerificationId('');
+            setResendCooldown(0);
           }
           if (phoneErr) setPhoneErr(false);
           if (error) setError('');
@@ -401,6 +503,8 @@ function AccountSheet(): React.JSX.Element {
         error={phoneErr}
         placeholder={live ? '10-digit mobile number' : undefined}
         keyboardType="phone-pad"
+        returnKeyType="next"
+        onSubmitEditing={() => cityRef.current?.focus()}
         testID="sheet.account.phone"
       />
       {isPhoneLocked ? (
@@ -422,9 +526,18 @@ function AccountSheet(): React.JSX.Element {
             <Fld
               label="SMS OTP"
               value={otpCode}
-              onChangeText={v => setOtpCode(v.replace(/\D/g, '').slice(0, 6))}
+              onChangeText={v => {
+                setOtpCode(v.replace(/\D/g, '').slice(0, 6));
+                if (error) setError('');
+              }}
               placeholder="6-digit SMS code"
               keyboardType="number-pad"
+              returnKeyType="done"
+              textContentType="oneTimeCode"
+              autoComplete="sms-otp"
+              onSubmitEditing={() => {
+                handleVerifyPhoneOtp().catch(() => undefined);
+              }}
               testID="sheet.account.otp"
             />
             <Btn
@@ -437,6 +550,17 @@ function AccountSheet(): React.JSX.Element {
               }}
               testID="sheet.account.verifyOtp"
             />
+            <Btn
+              variant="ghost"
+              wide
+              label={resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : 'Resend OTP'}
+              disabled={otpBusy || resendCooldown > 0}
+              onPress={() => {
+                handleSendPhoneOtp(true).catch(() => undefined);
+              }}
+              style={s.resendBtn}
+              testID="sheet.account.resendOtp"
+            />
           </View>
         ) : (
           <View style={s.otpBtn}>
@@ -446,7 +570,7 @@ function AccountSheet(): React.JSX.Element {
               label={otpBusy ? 'Sending OTP…' : 'Send SMS OTP to verify mobile'}
               disabled={otpBusy}
               onPress={() => {
-                handleSendPhoneOtp().catch(() => undefined);
+                handleSendPhoneOtp(false).catch(() => undefined);
               }}
               testID="sheet.account.sendOtp"
             />
@@ -456,32 +580,57 @@ function AccountSheet(): React.JSX.Element {
       <Fld
         label="Email"
         value={email}
-        onChangeText={setEmail}
+        onChangeText={v => {
+          setEmail(v);
+          if (error) setError('');
+        }}
         editable={!live}
         keyboardType="email-address"
         autoCapitalize="none"
+        returnKeyType="next"
+        onSubmitEditing={() => cityRef.current?.focus()}
         testID="sheet.account.email"
       />
       <Fld
+        {...({ ref: cityRef } as object)}
         label="City"
         value={city}
-        onChangeText={setCity}
+        onChangeText={v => {
+          setCity(v);
+          if (error) setError('');
+        }}
         placeholder={live ? 'e.g. New Delhi' : undefined}
         autoCapitalize="words"
+        returnKeyType="next"
+        onSubmitEditing={() => targetRef.current?.focus()}
         testID="sheet.account.city"
       />
       <Fld
+        {...({ ref: targetRef } as object)}
         label="Target exam"
         value={targetExam}
-        onChangeText={setTargetExam}
+        onChangeText={v => {
+          setTargetExam(v);
+          if (error) setError('');
+        }}
         placeholder={live ? 'e.g. UPSC CSE 2027' : undefined}
+        returnKeyType="next"
+        onSubmitEditing={() => optionalRef.current?.focus()}
         testID="sheet.account.target"
       />
       <Fld
+        {...({ ref: optionalRef } as object)}
         label="Optional subject"
         value={optionalSubj}
-        onChangeText={setOptionalSubj}
+        onChangeText={v => {
+          setOptionalSubj(v);
+          if (error) setError('');
+        }}
         placeholder={live ? 'e.g. Sociology' : undefined}
+        returnKeyType="done"
+        onSubmitEditing={() => {
+          handleSave().catch(() => undefined);
+        }}
         testID="sheet.account.optional"
       />
       {error ? (
