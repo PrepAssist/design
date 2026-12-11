@@ -402,13 +402,6 @@ function AccountSheet(): React.JSX.Element {
       if (trimmedOptional) payload.optionalSubject = trimmedOptional;
 
       await setDoc(doc(db, 'users', uid), payload, { merge: true });
-      if (tenDigits.length === 10) {
-        setDoc(
-          doc(db, 'phone_registry', tenDigits),
-          { uid, phone: `+91${tenDigits}`, updatedAt: Date.now() },
-          { merge: true },
-        ).catch(() => {});
-      }
       if (auth.currentUser) {
         await updateProfile(auth.currentUser, { displayName: trimmedName }).catch(() => {});
       }

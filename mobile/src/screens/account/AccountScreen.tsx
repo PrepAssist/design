@@ -11,11 +11,10 @@ import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
 import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
 import { sendPhoneVerificationCode } from '../arrival/flow';
-import { sendEmailOtpAPI, verifyEmailOtpAPI } from '../../services/api';
+import { sendEmailOtpAPI, updateVerifiedEmailAPI, updateVerifiedPhoneAPI, verifyEmailOtpAPI } from '../../services/api';
 import { PhoneAuthProvider, updatePhoneNumber } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
 import { toast } from '../../navigation/nav';
-import { auth, db } from '../../services/firebase';
+import { auth } from '../../services/firebase';
 import { dismissKeyboard } from '../../shell/keyboard';
 import { setS, useStore } from '../../store';
 import { font, Txt } from '../../theme';
@@ -291,26 +290,33 @@ function AccountScreen(): React.JSX.Element {
     }
     setChangeBusy(true);
     try {
-      const uid = getCurrentUid();
       if (changeKind === 'phone') {
         if (!auth.currentUser) throw new Error('Please sign in again.');
         await updatePhoneNumber(auth.currentUser, PhoneAuthProvider.credential(changeVerId, code));
-        const digits = changeVal.replace(/\D/g, '').slice(-10);
-        if (uid) {
-          await setDoc(doc(db, 'users', uid), { phone: digits, phoneVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+        const phoneUpd = await updateVerifiedPhoneAPI();
+        if (!phoneUpd.success) {
+          toast(phoneUpd.error || 'Could not sync phone number with server.', 'x');
+          return;
         }
+        await auth.currentUser.reload().catch(() => { });
+        await auth.currentUser.getIdToken(true).catch(() => { });
+        const digits = phoneUpd.phone || changeVal.replace(/\D/g, '').slice(-10);
         setS(st => ({ me: { ...st.me, phone: digits } }));
         toast('Phone number verified and updated.', 'check');
       } else {
         const cleanEmail = changeVal.trim().toLowerCase();
         const res = await verifyEmailOtpAPI({ email: cleanEmail, otp: code });
-        if (!res.success) {
+        if (!res.success || !res.verificationToken) {
           toast(res.error || 'Invalid email verification code.', 'x');
           return;
         }
-        if (uid) {
-          await setDoc(doc(db, 'users', uid), { email: cleanEmail, emailVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+        const upd = await updateVerifiedEmailAPI({ email: cleanEmail, verificationToken: res.verificationToken });
+        if (!upd.success) {
+          toast(upd.error || 'Could not update email.', 'x');
+          return;
         }
+        await auth.currentUser?.reload().catch(() => { });
+        await auth.currentUser?.getIdToken(true).catch(() => { });
         setS(st => ({ user: { ...st.user, email: cleanEmail } }));
         toast('Email verified and updated.', 'check');
       }

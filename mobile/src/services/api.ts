@@ -62,16 +62,16 @@ export interface XraySentenceBackendPayload {
   current_affairs?: string | Array<{ title: string; date?: string; summary?: string; source?: string }>;
   references?: string | Array<{ title: string; source?: string; type?: string }>;
   prelims_practice?:
-    | string
-    | Array<{
-        question?: string;
-        statements?: string[];
-        options?: string[] | Record<string, string>;
-        answer?: string | number;
-        correct_index?: number;
-        explanation?: string;
-      }>
-    | Record<string, unknown>;
+  | string
+  | Array<{
+    question?: string;
+    statements?: string[];
+    options?: string[] | Record<string, string>;
+    answer?: string | number;
+    correct_index?: number;
+    explanation?: string;
+  }>
+  | Record<string, unknown>;
   prelims_mcq?: Record<string, unknown>;
   mcq?: {
     question?: string;
@@ -235,7 +235,7 @@ export async function prepareFileForUpload(fileUri: string, fileName?: string): 
     for (const candidate of [decodedPath, rawPath]) {
       try {
         if (await FileSystem.exists(candidate)) {
-          await FileSystem.unlink(safePath).catch(() => {});
+          await FileSystem.unlink(safePath).catch(() => { });
           await FileSystem.copyFile(candidate, safePath);
           return `file://${safePath}`;
         }
@@ -246,13 +246,13 @@ export async function prepareFileForUpload(fileUri: string, fileName?: string): 
 
     if (fileUri.startsWith('content://')) {
       try {
-        await FileSystem.unlink(safePath).catch(() => {});
+        await FileSystem.unlink(safePath).catch(() => { });
         await FileSystem.copyFile(fileUri, safePath);
         return `file://${safePath}`;
       } catch {
         const b64 = await safeReadFileBase64(fileUri);
         if (b64) {
-          await FileSystem.unlink(safePath).catch(() => {});
+          await FileSystem.unlink(safePath).catch(() => { });
           await FileSystem.writeFile(safePath, b64, 'base64');
           return `file://${safePath}`;
         }
@@ -284,10 +284,10 @@ export async function fetchWithTimeout(
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const callerSignal = init.signal as
     | (AbortSignal & {
-        aborted?: boolean;
-        addEventListener?: (type: string, listener: () => void, options?: unknown) => void;
-        removeEventListener?: (type: string, listener: () => void) => void;
-      })
+      aborted?: boolean;
+      addEventListener?: (type: string, listener: () => void, options?: unknown) => void;
+      removeEventListener?: (type: string, listener: () => void) => void;
+    })
     | undefined;
 
   let timedOut = false;
@@ -304,9 +304,9 @@ export async function fetchWithTimeout(
 
   const timer = controller
     ? setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, timeoutMs)
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs)
     : null;
 
   try {
@@ -1052,7 +1052,7 @@ export async function deleteBackendNoteAPI(noteId: string): Promise<void> {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     },
     15000,
-  ).catch(() => {});
+  ).catch(() => { });
 }
 
 export async function processNewspaperAPI(
@@ -1278,7 +1278,7 @@ export async function verifyRazorpayPaymentAPI(payload: {
 }
 
 export async function sendWelcomeEmailAPI(payload: { to: string; userName?: string }): Promise<void> {
-  await postWebsiteJson('/api/email/welcome', payload, 15000).catch(() => {});
+  await postWebsiteJson('/api/email/welcome', payload, 15000).catch(() => { });
 }
 
 export async function sendPaymentReceiptEmailAPI(payload: {
@@ -1291,7 +1291,7 @@ export async function sendPaymentReceiptEmailAPI(payload: {
   itemType?: 'plan' | 'credits' | 'storage' | 'general';
 }): Promise<void> {
   if (!payload.to) return;
-  await postWebsiteJson('/api/email/receipt', payload, 15000).catch(() => {});
+  await postWebsiteJson('/api/email/receipt', payload, 15000).catch(() => { });
 }
 
 export async function checkAuthAvailabilityAPI(payload: {
@@ -1402,7 +1402,7 @@ export async function recordAuthLogAPI(payload: {
       body: JSON.stringify(payload),
     },
     15000,
-  ).catch(() => {});
+  ).catch(() => { });
 }
 
 function extractAuthError(data: Record<string, unknown>): string | undefined {
@@ -1538,21 +1538,28 @@ export async function updateVerifiedEmailAPI(payload: {
   verificationToken: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const token = await auth.currentUser?.getIdToken(false);
-    if (!token) return { success: false, error: 'Missing session token.' };
-    const res = await fetchWithTimeout(
-      `${WEBSITE_BASE_URL}/api/auth/update-email`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+    const send = async (forceRefresh: boolean) => {
+      const token = await auth.currentUser?.getIdToken(forceRefresh);
+      if (!token) return null;
+      return fetchWithTimeout(
+        `${WEBSITE_BASE_URL}/api/auth/update-email`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-      },
-      15000,
-      'Email update timed out. Please try again.',
-    );
+        15000,
+        'Email update timed out. Please try again.',
+      );
+    };
+    let res = await send(false);
+    if (!res) return { success: false, error: 'Missing session token.' };
+    if (res.status === 401 && auth.currentUser) {
+      res = (await send(true)) ?? res;
+    }
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & { success?: boolean };
     const apiErr = extractAuthError(data);
     return {
@@ -1564,6 +1571,93 @@ export async function updateVerifiedEmailAPI(payload: {
       return { success: false, error: err.message };
     }
     return { success: false, error: 'Could not update email on server.' };
+  }
+}
+
+export async function updateVerifiedPhoneAPI(): Promise<{
+  success: boolean;
+  phoneNumber?: string;
+  phone?: string;
+  error?: string;
+}> {
+  try {
+    const send = async (forceRefresh: boolean) => {
+      const token = await auth.currentUser?.getIdToken(forceRefresh);
+      if (!token) return null;
+      return fetchWithTimeout(
+        `${WEBSITE_BASE_URL}/api/auth/update-phone`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+        },
+        15000,
+        'Phone update timed out. Please try again.',
+      );
+    };
+    let res = await send(false);
+    if (!res) return { success: false, error: 'Missing session token.' };
+    if (res.status === 401 && auth.currentUser) {
+      res = (await send(true)) ?? res;
+    }
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & {
+      success?: boolean;
+      phoneNumber?: string;
+      phone?: string;
+    };
+    const apiErr = extractAuthError(data);
+    return {
+      success: Boolean(res.ok && data.success),
+      phoneNumber: data.phoneNumber,
+      phone: data.phone,
+      error: apiErr || (!res.ok ? `Could not update phone (${res.status}).` : undefined),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
+    return { success: false, error: 'Could not update phone on server.' };
+  }
+}
+
+export async function precheckEmailAPI(email: string): Promise<{
+  success: boolean;
+  exists?: boolean;
+  disabled?: boolean;
+  providers?: string[];
+  error?: string;
+}> {
+  try {
+    const res = await fetchWithTimeout(
+      `${WEBSITE_BASE_URL}/api/auth/precheck`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      },
+      10000,
+      'Precheck timed out. Please try again.',
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & {
+      success?: boolean;
+      exists?: boolean;
+      disabled?: boolean;
+      providers?: string[];
+    };
+    return {
+      success: Boolean(res.ok && data.success),
+      exists: data.exists,
+      disabled: data.disabled,
+      providers: data.providers,
+      error: extractAuthError(data) || (!res.ok ? `Precheck failed (${res.status}).` : undefined),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      return { success: false, error: err.message };
+    }
+    return { success: false, error: 'Could not check account.' };
   }
 }
 
