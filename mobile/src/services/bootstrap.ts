@@ -1690,7 +1690,7 @@ export function startBootstrap(): () => void {
             await signOut(auth).catch(() => {});
             setS(s => ({ authSigning: 0, authF: { ...s.authF, inEmail: '', inPw: '' } }));
             go('auth');
-            toast('This number is registered with an email or Google account. Sign in with Email or Google once, then verify your phone in Account Details.', 'x');
+            toast('This number is registered with an email, Google, or Apple account. Sign in with that method once, then verify your phone in Account Details.', 'x');
             return;
           }
         }
