@@ -17,19 +17,19 @@
 //   .me-promo   margin-top 14, padding 16 16 16 18, radius 20, overflow hidden; .me-pmed 118 circle at right/bottom -16
 //   .me-out     46 high, radius 14, shadow 0 0 0 1px #F3D1CE, Inter 600 14.5 #C0392B
 //   .me-foot    margin-top 26, gap 4; .me-flogo 38 radius 12 (logo 24); b 13.5 700; small 11.5 #9AA3AF
-import React, { useEffect, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { act } from '../../actions';
 import { Backdrop, Icon, Logo } from '../../components';
 import { PLAN_CAP, PLAN_N } from '../../data';
 import { useAppSize } from '../../shell/AppSize';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { useTabScroll } from '../../shell/tabScroll';
 import {
   computeLiveSyllabusStats,
   getLiveQuizzesList,
   getLiveWeeklyStudyData,
-  subscribeLiveHydration,
 } from '../../services/bootstrap';
 import { openSupportContact } from '../../services/accountHelpers';
 import { isDemoHarnessMode, isLiveSession } from '../../services/session';
@@ -39,6 +39,7 @@ import { font, Txt, useInsets, usePlan } from '../../theme';
 import { initials } from './homeLogic';
 import { PLAN_HERO_BG, PlanSheen } from './home/HomeSky';
 import { MeGrp, MeOk, MePill, MeRow, MeVal } from './profile/MeRow';
+import { useActiveHydration } from './useActiveHydration';
 
 const INK = '#14161C';
 const FREE_HERO_BG =
@@ -81,7 +82,16 @@ function Guilloche(): React.JSX.Element {
 
 function Ib({ icon, label, act: a, dot, testID }: { icon: 'pulse' | 'settings'; label: string; act: string; dot?: boolean; testID: string }): React.JSX.Element {
   return (
-    <Pressable style={styles.ib} onPress={() => act(a)} accessibilityLabel={label} testID={testID}>
+    <Pressable
+      style={styles.ib}
+      hitSlop={6}
+      onPress={() => {
+        dismissKeyboard();
+        act(a);
+      }}
+      accessibilityLabel={label}
+      testID={testID}
+    >
       <Backdrop px={6} tint="rgba(255,255,255,0.14)" />
       <Icon name={icon} size={18} color="#fff" />
       {dot ? <View style={styles.ibDot} /> : null}
@@ -94,28 +104,48 @@ function Hero(): React.JSX.Element {
   const mePlan = useStore(s => s.me.plan);
   const rawTier = useStore(s => s.me.rawTier);
   const vault = useStore(s => s.me.vault);
-  const user = useStore(s => s.user);
+  const userName = useStore(s => s.user.name);
+  const userEmail = useStore(s => s.user.email);
+  const userPhone = useStore(s => s.me.phone);
+  const verificationPending =
+    isLiveSession() &&
+    !isDemoHarnessMode() &&
+    (!userPhone || userPhone.replace(/\D/g, '').length < 10 || !userEmail || !userEmail.includes('@'));
   const sylDone = useStore(s => s.sylDone);
-  const [, setHydrationTick] = useState(0);
-  useEffect(() => subscribeLiveHydration(() => setHydrationTick(t => t + 1)), []);
+  const hydrationTick = useActiveHydration();
 
   const live = isLiveSession() && !isDemoHarnessMode();
-  const weeklyRows = live ? getLiveWeeklyStudyData() : [];
-  const quizzes = live ? getLiveQuizzesList() : [];
-  const sylPct = live ? computeLiveSyllabusStats(sylDone).overallPct : 43;
-  const streakCount = live ? computeLiveStreak(weeklyRows) : 23;
-  const totalMinutes = weeklyRows.reduce((sum, r) => sum + r.studyMinutes, 0);
-  const studiedHoursLabel = live ? `${Math.round(totalMinutes / 60)}h` : '128h';
-  const avgAccuracy = live
-    ? quizzes.length > 0
-      ? Math.round(
-          quizzes.reduce(
-            (sum, q) => sum + (q.score / Math.max(1, q.totalQuestions || q.questions.length || 1)) * 100,
-            0,
-          ) / quizzes.length,
-        )
-      : 0
-    : 71;
+  const { sylPct, streakCount, studiedHoursLabel, avgAccuracy } = useMemo(() => {
+    if (!live || hydrationTick < 0) {
+      return {
+        sylPct: 43,
+        streakCount: 23,
+        studiedHoursLabel: '128h',
+        avgAccuracy: 71,
+      };
+    }
+    const weeklyRows = getLiveWeeklyStudyData();
+    const quizzes = getLiveQuizzesList();
+    const pct = computeLiveSyllabusStats(sylDone).overallPct;
+    const streak = computeLiveStreak(weeklyRows);
+    const totalMinutes = weeklyRows.reduce((sum, r) => sum + r.studyMinutes, 0);
+    const hoursLabel = `${Math.round(totalMinutes / 60)}h`;
+    const acc =
+      quizzes.length > 0
+        ? Math.round(
+            quizzes.reduce(
+              (sum, q) => sum + (q.score / Math.max(1, q.totalQuestions || q.questions.length || 1)) * 100,
+              0,
+            ) / quizzes.length,
+          )
+        : 0;
+    return {
+      sylPct: pct,
+      streakCount: streak,
+      studiedHoursLabel: hoursLabel,
+      avgAccuracy: acc,
+    };
+  }, [live, sylDone, hydrationTick]);
 
   const { sat } = useInsets();
   const { w } = useAppSize();
@@ -137,16 +167,23 @@ function Hero(): React.JSX.Element {
             <Ring r={42} frac={Math.max(0.05, Math.min(1, sylPct / 100))} stroke={4} color="#FFD27A" track="rgba(255,255,255,.18)" />
           </Svg>
           <View style={styles.avDisc}>
-            <Txt style={styles.avT}>{initials(user.name)}</Txt>
+            <Txt style={styles.avT}>{initials(userName)}</Txt>
           </View>
           <View style={styles.avPen}>
             <Icon name="pen" size={13} color="#fff" strokeWidth={2} />
           </View>
+          {verificationPending ? (
+            <View style={styles.avWarn} testID="profile.verifyBadge">
+              <Txt style={styles.avWarnT}>!</Txt>
+            </View>
+          ) : null}
         </Pressable>
         <View style={styles.nm}>
-          <Txt style={styles.h1}>{user.name}</Txt>
-          <Txt style={styles.mail} numberOfLines={1}>
-            {user.email}
+          <Txt style={styles.h1} numberOfLines={1} ellipsizeMode="tail">
+            {userName}
+          </Txt>
+          <Txt style={styles.mail} numberOfLines={1} ellipsizeMode="tail">
+            {userEmail}
           </Txt>
           <View style={[styles.tier, (mePlan === 'pro' || isStarter) && styles.tierPro, mePlan === 'ultimate' && styles.tierUlt]}>
             <Icon name={tierIcon} size={12} color={mePlan === 'ultimate' ? '#3A2606' : '#fff'} />
@@ -178,10 +215,12 @@ function Hero(): React.JSX.Element {
 }
 
 function Wallet(): React.JSX.Element {
-  const M = useStore(s => s.me);
-  const credits = Number.isFinite(Number(M.credits)) ? Math.max(0, Math.round(Number(M.credits))) : 0;
-  const isStarter = M.rawTier === 'starter' && M.plan === 'free';
-  const planKey = M.plan in PLAN_CAP ? M.plan : 'free';
+  const rawCredits = useStore(s => s.me.credits);
+  const rawTier = useStore(s => s.me.rawTier);
+  const mePlan = useStore(s => s.me.plan);
+  const credits = Number.isFinite(Number(rawCredits)) ? Math.max(0, Math.round(Number(rawCredits))) : 0;
+  const isStarter = rawTier === 'starter' && mePlan === 'free';
+  const planKey = mePlan in PLAN_CAP ? mePlan : 'free';
   const cap = isStarter ? 1 : PLAN_CAP[planKey] || PLAN_CAP.free;
   const planN = isStarter ? 'Starter Monthly' : PLAN_N[planKey] || PLAN_N.free;
   const frac = cap > 0 ? Math.min(1, credits / cap) : 0;
@@ -196,10 +235,10 @@ function Wallet(): React.JSX.Element {
             </View>
           </View>
           <Txt style={styles.wB}>{credits}</Txt>
-          <Txt style={styles.wSmall}>
+          <Txt style={styles.wSmall} numberOfLines={1} ellipsizeMode="tail">
             {isStarter
               ? 'Starter Monthly · 1 credit a month'
-              : M.plan === 'free'
+              : mePlan === 'free'
                 ? 'Free tier · no monthly refill'
                 : planN + ' · ' + cap + ' a month'}
           </Txt>
@@ -220,11 +259,27 @@ function Wallet(): React.JSX.Element {
         </View>
       </View>
       <View style={styles.wb}>
-        <Pressable style={[styles.wbBtn, styles.wbInk]} onPress={() => act('topup')} testID="profile.topup">
+        <Pressable
+          style={[styles.wbBtn, styles.wbInk]}
+          hitSlop={{ top: 4, bottom: 4, left: 0, right: 0 }}
+          onPress={() => {
+            dismissKeyboard();
+            act('topup');
+          }}
+          testID="profile.topup"
+        >
           <Icon name="plus" size={16} color="#fff" />
           <Txt style={[styles.wbT, styles.wbInkT]}>Top up</Txt>
         </Pressable>
-        <Pressable style={styles.wbBtn} onPress={() => act('ledger')} testID="profile.ledger">
+        <Pressable
+          style={styles.wbBtn}
+          hitSlop={{ top: 4, bottom: 4, left: 0, right: 0 }}
+          onPress={() => {
+            dismissKeyboard();
+            act('ledger');
+          }}
+          testID="profile.ledger"
+        >
           <Icon name="list" size={16} color={INK} />
           <Txt style={styles.wbT}>Ledger</Txt>
         </Pressable>
@@ -260,16 +315,35 @@ function Promo(): React.JSX.Element | null {
 
 function ProfileTab(): React.JSX.Element {
   const scroll = useTabScroll('profile');
-  const M = useStore(s => s.me);
-  const credits = Number.isFinite(Number(M.credits)) ? Math.max(0, Math.round(Number(M.credits))) : 0;
+  const rawCredits = useStore(s => s.me.credits);
+  const paymentsLen = useStore(s => s.me.payments.length);
+  const mePlan = useStore(s => s.me.plan);
+  const studyGoal = useStore(s => s.me.studyGoal);
+  const preferredPaper = useStore(s => s.me.preferredPaper);
+  const credits = Number.isFinite(Number(rawCredits)) ? Math.max(0, Math.round(Number(rawCredits))) : 0;
   const lang = useStore(s => s.lang);
   return (
-    <ScrollView {...scroll} style={styles.pane} contentContainerStyle={styles.content} testID="profile.scroll">
+    <ScrollView
+      {...scroll}
+      style={styles.pane}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      testID="profile.scroll"
+    >
       <Hero />
       <Wallet />
       <Promo />
       <MeGrp title="Account & identity">
-        <MeRow first icon="user" c="#1B8AD3" title="Account details" sub="Name, phone, email and security" onPress={() => act('push:account')} testID="profile.account" />
+        <MeRow
+          first
+          icon="user"
+          c="#1B8AD3"
+          title="Account details"
+          sub="Name, phone, email and security"
+          onPress={() => act('push:account')}
+          testID="profile.account"
+        />
         <MeRow
           icon="spark"
           c="#6C5DD3"
@@ -288,14 +362,14 @@ function ProfileTab(): React.JSX.Element {
           title="Payments"
           sub="Receipts and invoices"
           onPress={() => act('push:payments')}
-          right={<MePill g>{M.payments.length}</MePill>}
+          right={<MePill g>{paymentsLen}</MePill>}
           testID="profile.payments"
         />
         <MeRow
           hl
           icon="bolt"
           c="#E8890C"
-          title={M.plan === 'ultimate' ? 'Manage plan' : 'Upgrade plan'}
+          title={mePlan === 'ultimate' ? 'Manage plan' : 'Upgrade plan'}
           sub="UPSC Pro, Ultimate and Cloud Vault"
           onPress={() => act('push:upgrade')}
           testID="profile.upgrade"
@@ -308,8 +382,8 @@ function ProfileTab(): React.JSX.Element {
           c="#1B8AD3"
           title="Study preferences"
           sub={
-            M.studyGoal || M.preferredPaper
-              ? `${M.studyGoal || '6 h'} a day · ${M.preferredPaper || 'The Hindu'}`
+            studyGoal || preferredPaper
+              ? `${studyGoal || '6 h'} a day · ${preferredPaper || 'The Hindu'}`
               : '6 h a day · The Hindu'
           }
           onPress={() => act('sheet:prefs')}
@@ -396,6 +470,25 @@ const styles = StyleSheet.create({
     boxShadow: '0px 10px 20px -10px rgba(0, 0, 0, 0.5)',
   },
   avT: { ...font('serif', 800), fontSize: 28, lineHeight: 40.6, letterSpacing: -0.56, color: '#1B6FB3', textAlign: 'center' },
+  avWarn: {
+    position: 'absolute',
+    right: 2,
+    top: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#E11D48',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#0E1729',
+  },
+  avWarnT: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '800',
+    lineHeight: 14,
+  },
   avPen: {
     position: 'absolute',
     right: 2,

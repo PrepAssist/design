@@ -9,11 +9,15 @@ import { act } from '../../actions';
 import { Field, Icon, Logo } from '../../components';
 import type { IconName } from '../../icons/iconPaths.generated';
 import type { ViewDef } from '../../navigation/routes';
-import { confirmPasswordResetOtpAPI, sendEmailOtpAPI, verifyEmailOtpAPI } from '../../services/api';
-import { getCurrentUid, isDemoHarnessMode, isLiveSession } from '../../services/session';
-import { dismissKeyboard } from '../../shell/keyboard';
+import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
+import { sendPhoneVerificationCode } from '../arrival/flow';
+import { sendEmailOtpAPI, verifyEmailOtpAPI } from '../../services/api';
+import { PhoneAuthProvider, updatePhoneNumber } from 'firebase/auth';
+import { doc, setDoc } from 'firebase/firestore';
 import { toast } from '../../navigation/nav';
-import { useStore } from '../../store';
+import { auth, db } from '../../services/firebase';
+import { dismissKeyboard } from '../../shell/keyboard';
+import { setS, useStore } from '../../store';
 import { font, Txt } from '../../theme';
 import { AcHolo } from './AcHolo';
 import { ME } from './mePage';
@@ -60,16 +64,118 @@ function Personal(): React.JSX.Element {
   const edit = useStore(st => st.me.edit);
   const name = useStore(st => st.user.name);
   const phone = useStore(st => st.me.phone);
+  const email = useStore(st => st.user.email);
   const optional = useStore(st => st.optional);
   const [n, setN] = useState(name);
   const [ph, setPh] = useState(phone);
+  const [em, setEm] = useState(email);
+  const [otpStep, setOtpStep] = useState<'none' | 'phone' | 'email'>('none');
+  const [otpCode, setOtpCode] = useState('');
+  const [verId, setVerId] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
   const phoneRef = useRef<TextInputInstance>(null);
-  const isPhoneLocked =
-    isLiveSession() && !isDemoHarnessMode() && phone.replace(/\D/g, '').length >= 10;
+  const emailRef = useRef<TextInputInstance>(null);
+  const live = isLiveSession() && !isDemoHarnessMode();
+  const normDigits = (v: string) => v.replace(/\D/g, '').slice(-10);
+
   if (edit) {
-    const save = () => {
+    const verifyAndSaveOtp = async () => {
       dismissKeyboard();
-      act('acSave', undefined, { name: n, phone: isPhoneLocked ? phone : ph });
+      const code = otpCode.trim();
+      if (!/^\d{6}$/.test(code)) {
+        toast('Please enter the 6-digit verification code.', 'x');
+        return;
+      }
+      if (otpBusy) return;
+      setOtpBusy(true);
+      try {
+        const uid = getCurrentUid();
+        if (otpStep === 'phone') {
+          if (!auth.currentUser) throw new Error('Please sign in again.');
+          const cred = PhoneAuthProvider.credential(verId, code);
+          await updatePhoneNumber(auth.currentUser, cred);
+          const clean = normDigits(ph);
+          if (uid) {
+            await setDoc(doc(db, 'users', uid), { phone: clean, phoneVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+          }
+          act('acSave', undefined, { name: n, phone: clean });
+          toast('Phone number verified and updated.', 'check');
+        } else if (otpStep === 'email') {
+          const cleanEmail = em.trim().toLowerCase();
+          const res = await verifyEmailOtpAPI({ email: cleanEmail, otp: code });
+          if (!res.success) {
+            toast(res.error || 'Invalid email verification code.', 'x');
+            return;
+          }
+          if (uid) {
+            await setDoc(doc(db, 'users', uid), { email: cleanEmail, emailVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+          }
+          setS(st => ({ user: { ...st.user, email: cleanEmail } }));
+          act('acSave', undefined, { name: n, phone: normDigits(ph) || phone });
+          toast('Email verified and updated.', 'check');
+        }
+        setOtpStep('none');
+        setOtpCode('');
+        setVerId('');
+      } catch (err) {
+        toast(toFriendlyError(err, 'Verification failed. Please try again.'), 'x');
+      } finally {
+        setOtpBusy(false);
+      }
+    };
+
+    const save = async () => {
+      dismissKeyboard();
+      if (otpBusy) return;
+      const newDigits = normDigits(ph);
+      const oldDigits = normDigits(phone);
+      const newEmail = em.trim().toLowerCase();
+      const oldEmail = email.trim().toLowerCase();
+
+      if (live && newDigits && newDigits !== oldDigits) {
+        if (newDigits.length !== 10) {
+          toast('Enter a valid 10-digit mobile number.', 'x');
+          return;
+        }
+        setOtpBusy(true);
+        try {
+          const id = await sendPhoneVerificationCode(`+91${newDigits}`, true);
+          setVerId(id);
+          setOtpCode('');
+          setOtpStep('phone');
+          toast(`OTP sent to +91${newDigits}`, 'mail');
+        } catch (err) {
+          toast(toFriendlyError(err, 'Failed to send phone OTP.'), 'x');
+        } finally {
+          setOtpBusy(false);
+        }
+        return;
+      }
+
+      if (live && newEmail && newEmail !== oldEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+          toast('Enter a valid email address.', 'x');
+          return;
+        }
+        setOtpBusy(true);
+        try {
+          const res = await sendEmailOtpAPI({ email: newEmail, fullName: n.trim() || name || 'Aspirant' });
+          if (!res.success) {
+            toast(res.error || 'Failed to send email OTP.', 'x');
+            return;
+          }
+          setOtpCode('');
+          setOtpStep('email');
+          toast(`OTP sent to ${newEmail}`, 'mail');
+        } catch (err) {
+          toast(toFriendlyError(err, 'Failed to send email OTP.'), 'x');
+        } finally {
+          setOtpBusy(false);
+        }
+        return;
+      }
+
+      act('acSave', undefined, { name: n, phone: newDigits || phone });
     };
     return (
       <View style={s.sec}>
@@ -80,6 +186,8 @@ function Personal(): React.JSX.Element {
             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
             onPress={() => {
               dismissKeyboard();
+              setOtpStep('none');
+              setOtpCode('');
               act('acCancel');
             }}
             testID="account.cancel"
@@ -94,37 +202,81 @@ function Personal(): React.JSX.Element {
           radius={12}
           style={s.fl}
           returnKeyType="next"
-          onSubmitEditing={() => (isPhoneLocked ? save() : phoneRef.current?.focus())}
+          onSubmitEditing={() => phoneRef.current?.focus()}
           testID="account.name"
         />
         <Field
           {...({ ref: phoneRef } as object)}
           label="Phone (+91)"
           value={ph}
-          editable={!isPhoneLocked}
           onChangeText={setPh}
           radius={12}
           style={s.fl}
           inputMode="tel"
-          returnKeyType="done"
-          onSubmitEditing={save}
+          returnKeyType="next"
+          onSubmitEditing={() => emailRef.current?.focus()}
           testID="account.phone"
         />
-        <Pressable
-          style={[s.wide, s.save]}
-          onPress={save}
-          testID="account.save"
-        >
-          <Icon name="check" size={16} color="#fff" />
-          <Txt style={[s.wideT, s.whiteText]}>Save changes</Txt>
-        </Pressable>
+        <Field
+          {...({ ref: emailRef } as object)}
+          label="Email"
+          value={em}
+          onChangeText={setEm}
+          radius={12}
+          style={s.fl}
+          inputMode="email"
+          autoCapitalize="none"
+          returnKeyType="done"
+          onSubmitEditing={save}
+          testID="account.email"
+        />
+        {otpStep !== 'none' ? (
+          <>
+            <Field
+              label={otpStep === 'phone' ? '6-digit Phone OTP' : '6-digit Email OTP'}
+              value={otpCode}
+              onChangeText={setOtpCode}
+              radius={12}
+              style={s.fl}
+              inputMode="numeric"
+              maxLength={6}
+              returnKeyType="done"
+              onSubmitEditing={verifyAndSaveOtp}
+              testID="account.otp"
+            />
+            <Pressable
+              style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
+              onPress={verifyAndSaveOtp}
+              disabled={otpBusy}
+              testID="account.verifyOtp"
+            >
+              <Icon name="check" size={16} color="#fff" />
+              <Txt style={[s.wideT, s.whiteText]}>
+                {otpBusy ? 'Verifying…' : otpStep === 'phone' ? 'Verify & Save Phone' : 'Verify & Save Email'}
+              </Txt>
+            </Pressable>
+          </>
+        ) : (
+          <Pressable
+            style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
+            onPress={save}
+            disabled={otpBusy}
+            testID="account.save"
+          >
+            <Icon name="check" size={16} color="#fff" />
+            <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Sending OTP…' : 'Save changes'}</Txt>
+          </Pressable>
+        )}
       </View>
     );
   }
   const demo = !isLiveSession() || isDemoHarnessMode();
+  const phoneMissing = live && normDigits(phone).length < 10;
+  const emailMissing = live && (!email || !email.includes('@'));
   const kv: [string, string][] = [
     ['Full name', name || (demo ? 'Aspirant' : '—')],
-    ['Phone', phone ? (phone.startsWith('+') ? phone : '+91 ' + phone) : '—'],
+    ['Phone', phone ? (phone.startsWith('+') ? phone : '+91 ' + phone) : phoneMissing ? 'Pending verification' : '—'],
+    ['Email', email || (emailMissing ? 'Pending verification' : '—')],
     ['Target', demo ? 'UPSC CSE 2027 · IAS' : 'UPSC CSE'],
     ['Optional', optional || (demo ? 'Sociology' : 'Not selected')],
   ];
@@ -139,6 +291,9 @@ function Personal(): React.JSX.Element {
             dismissKeyboard();
             setN(name);
             setPh(phone);
+            setEm(email);
+            setOtpStep('none');
+            setOtpCode('');
             act('acEdit');
           }}
           testID="account.edit"
@@ -213,189 +368,6 @@ function Badge({
     <View style={[s.badge, ok ? s.badgeOk : s.badgeDef]}>
       {icon ? <Icon name={icon} size={12} color={fg} /> : null}
       <Txt style={[s.badgeT, ok ? s.badgeTOk : s.badgeTDef]}>{label}</Txt>
-    </View>
-  );
-}
-
-function ResetPasswordViaOtp(): React.JSX.Element {
-  const email = useStore(st => st.user.email).trim().toLowerCase();
-  const fullName = useStore(st => st.user.name).trim();
-  const [step, setStep] = useState<'idle' | 'otp' | 'password'>('idle');
-  const [otp, setOtp] = useState('');
-  const [token, setToken] = useState('');
-  const [pw, setPw] = useState('');
-  const [confirmPw, setConfirmPw] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const sendOtp = async (): Promise<void> => {
-    dismissKeyboard();
-    if (!email) {
-      toast('Link an email address first to reset your password.', 'x');
-      return;
-    }
-    if (isDemoHarnessMode()) {
-      setStep('otp');
-      toast(`OTP sent to ${email}`, 'mail');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await sendEmailOtpAPI({ email, fullName: fullName || 'Student', purpose: 'password_reset' });
-      if (!res.success) {
-        toast(res.error || 'Could not send OTP.', 'x');
-        return;
-      }
-      setStep('otp');
-      setOtp('');
-      toast(`OTP sent to ${email}`, 'mail');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const verifyOtp = async (): Promise<void> => {
-    dismissKeyboard();
-    const cleanOtp = otp.trim();
-    if (!/^\d{6}$/.test(cleanOtp)) {
-      toast('Enter the 6-digit OTP sent to your email.', 'x');
-      return;
-    }
-    if (isDemoHarnessMode()) {
-      setToken('demo-token');
-      setStep('password');
-      toast('Email verified', 'check');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await verifyEmailOtpAPI({ email, otp: cleanOtp });
-      if (!res.success || !res.verificationToken) {
-        toast(res.error || 'Invalid or expired OTP.', 'x');
-        return;
-      }
-      setToken(res.verificationToken);
-      setStep('password');
-      toast('Email verified — enter your new password', 'check');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const submitReset = async (): Promise<void> => {
-    dismissKeyboard();
-    if (pw.length < 6) {
-      toast('Password must be at least 6 characters.', 'x');
-      return;
-    }
-    if (pw !== confirmPw) {
-      toast('Passwords do not match.', 'x');
-      return;
-    }
-    if (isDemoHarnessMode()) {
-      setStep('idle');
-      setPw('');
-      setConfirmPw('');
-      toast('Password updated', 'check');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await confirmPasswordResetOtpAPI({ email, verificationToken: token, newPassword: pw });
-      if (!res.success) {
-        toast(res.error || 'Could not reset password.', 'x');
-        return;
-      }
-      setStep('idle');
-      setOtp('');
-      setToken('');
-      setPw('');
-      setConfirmPw('');
-      toast('Password updated successfully', 'check');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (step === 'idle') {
-    return (
-      <Pressable style={[s.wide, s.wideGrey]} onPress={sendOtp} disabled={busy} testID="account.reset">
-        <Icon name="refresh" size={16} color="#14161C" />
-        <Txt style={s.wideT}>{busy ? 'Sending OTP…' : 'Reset password via Email OTP'}</Txt>
-      </Pressable>
-    );
-  }
-
-  return (
-    <View style={[s.card, { padding: 14, gap: 10, marginTop: 10 }]}>
-      {step === 'otp' ? (
-        <>
-          <Txt style={{ fontSize: 12, color: '#64708A' }}>
-            Enter the 6-digit OTP sent to {email}
-          </Txt>
-          <Field
-            label="Email OTP"
-            value={otp}
-            onChangeText={setOtp}
-            placeholder="6-digit OTP"
-            keyboardType="number-pad"
-            maxLength={6}
-            testID="account.reset.otp"
-          />
-          <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
-            <Pressable style={[s.wide, s.wideGrey, { flex: 1 }]} onPress={() => setStep('idle')} disabled={busy}>
-              <Txt style={s.wideT}>Cancel</Txt>
-            </Pressable>
-            <Pressable style={[s.wide, s.wideGrey, { flex: 1 }]} onPress={sendOtp} disabled={busy}>
-              <Txt style={s.wideT}>Resend</Txt>
-            </Pressable>
-            <Pressable
-              style={[s.wide, { flex: 1, backgroundColor: '#1E5EFF' }]}
-              onPress={verifyOtp}
-              disabled={busy}
-              testID="account.reset.verify">
-              <Txt style={[s.wideT, { color: '#FFFFFF' }]}>{busy ? 'Verifying…' : 'Verify OTP'}</Txt>
-            </Pressable>
-          </View>
-        </>
-      ) : (
-        <>
-          <Field
-            label="New password"
-            value={pw}
-            onChangeText={setPw}
-            placeholder="New password (min 6 chars)"
-            secureTextEntry
-            testID="account.reset.pw"
-          />
-          <Field
-            label="Confirm password"
-            value={confirmPw}
-            onChangeText={setConfirmPw}
-            placeholder="Confirm new password"
-            secureTextEntry
-            testID="account.reset.confirm"
-          />
-          <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
-            <Pressable
-              style={[s.wide, s.wideGrey, { flex: 1 }]}
-              onPress={() => {
-                setStep('idle');
-                setPw('');
-                setConfirmPw('');
-              }}
-              disabled={busy}>
-              <Txt style={s.wideT}>Cancel</Txt>
-            </Pressable>
-            <Pressable
-              style={[s.wide, { flex: 1, backgroundColor: '#1E5EFF' }]}
-              onPress={submitReset}
-              disabled={busy}
-              testID="account.reset.submit">
-              <Txt style={[s.wideT, { color: '#FFFFFF' }]}>{busy ? 'Resetting…' : 'Reset password'}</Txt>
-            </Pressable>
-          </View>
-        </>
-      )}
     </View>
   );
 }
@@ -495,7 +467,7 @@ function AccountScreen(): React.JSX.Element {
           ri="b"
           icon="lock"
           title="Password"
-          sub={!isLiveSession() || isDemoHarnessMode() ? 'Encrypted for your safety · changed 18 Oct' : 'Encrypted for your safety'}
+          sub={!isLiveSession() || isDemoHarnessMode() ? 'Encrypted with Firebase Auth · changed 18 Oct' : 'Encrypted with Firebase Auth'}
           first
           after={<Badge icon="lock" label="Locked" />}
         />
@@ -507,7 +479,17 @@ function AccountScreen(): React.JSX.Element {
           first={false}
           after={<View style={s.dot} />}
         />
-        <ResetPasswordViaOtp />
+        <Pressable
+          style={[s.wide, s.wideGrey]}
+          onPress={() => {
+            dismissKeyboard();
+            act('forgot');
+          }}
+          testID="account.reset"
+        >
+          <Icon name="refresh" size={16} color="#14161C" />
+          <Txt style={s.wideT}>Send password reset link</Txt>
+        </Pressable>
       </View>
       <View style={s.sec}>
         <Txt style={[ME.h6, s.h6]}>About</Txt>
