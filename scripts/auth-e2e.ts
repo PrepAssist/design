@@ -288,12 +288,12 @@ async function main() {
     });
 
     // 2.2: phone-owner-provider (mid-signup NOT deleted; signin + ownerFound -> deleted + Email/Google/Apple labels)
-    const uTemp = await auth.createUser({ phoneNumber: phone1 });
+    const uTemp = await auth.createUser({ phoneNumber: phoneUnreg });
     createdUids.push(uTemp.uid);
     const idTokenTemp = await getIdTokenForUid(uTemp.uid);
     const uOwner = await auth.createUser({ email: `e2e+owner_${ts}@prepassist.in`, password: 'Password123!' });
     createdUids.push(uOwner.uid);
-    await db.collection('users').doc(uOwner.uid).set({ userId: uOwner.uid, phoneNumber: phone1, authProvider: 'google' });
+    await db.collection('users').doc(uOwner.uid).set({ userId: uOwner.uid, phoneNumber: phoneUnreg, authProvider: 'google' });
 
     const r22Signup = await fetch(`${BASE_URL}/api/auth/phone-owner-provider`, {
       method: 'POST',
