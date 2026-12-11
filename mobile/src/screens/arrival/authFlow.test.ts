@@ -284,6 +284,7 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
       data: () => ({ phoneNumber: '+919876543210' }),
     });
 
+    mockCheckAuthAvailabilityAPI.mockResolvedValueOnce({ available: false });
     setS(s => ({ authF: { ...s.authF, inEmail: '9876543210' } }));
     await submitAuth('in');
 

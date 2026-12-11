@@ -806,6 +806,12 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
           }
         }
 
+        const avail = await checkAuthAvailabilityAPI({ phone: cleanDigits }).catch(() => null);
+        if (avail && avail.available) {
+          toast('No account found with this number. Please switch to Create account.', 'x');
+          return;
+        }
+
         toast(`Sending OTP to ${e164Phone}…`, null);
         const verificationId = await sendPhoneVerificationCode(e164Phone);
         const autoPhone = consumeAutoVerifiedPhone(e164Phone);
