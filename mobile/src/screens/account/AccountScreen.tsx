@@ -12,7 +12,7 @@ import type { ViewDef } from '../../navigation/routes';
 import { getCurrentUid, isDemoHarnessMode, isLiveSession, toFriendlyError } from '../../services/session';
 import { sendPhoneVerificationCode } from '../arrival/flow';
 import { sendEmailOtpAPI, verifyEmailOtpAPI } from '../../services/api';
-import { PhoneAuthProvider, updatePhoneNumber } from 'firebase/auth';
+import { PhoneAuthProvider, updateEmail, updatePhoneNumber } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import { toast } from '../../navigation/nav';
 import { auth, db } from '../../services/firebase';
@@ -307,6 +307,9 @@ function AccountScreen(): React.JSX.Element {
         if (!res.success) {
           toast(res.error || 'Invalid email verification code.', 'x');
           return;
+        }
+        if (auth.currentUser) {
+          await updateEmail(auth.currentUser, cleanEmail);
         }
         if (uid) {
           await setDoc(doc(db, 'users', uid), { email: cleanEmail, emailVerified: true, updatedAt: Date.now() }, { merge: true }).catch(() => {});
