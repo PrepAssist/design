@@ -1035,17 +1035,6 @@ function attachUserListeners(uid: string): void {
           : phoneDigits.length === 11 && phoneDigits.startsWith('0')
             ? phoneDigits.slice(1)
             : phoneDigits;
-      if (clean10.length === 10) {
-        const regKey = `${uid}:${clean10}`;
-        if ((globalThis as { __paPhoneRegKey?: string }).__paPhoneRegKey !== regKey) {
-          (globalThis as { __paPhoneRegKey?: string }).__paPhoneRegKey = regKey;
-          setDoc(
-            doc(db, 'phone_registry', clean10),
-            { uid, phone: `+91${clean10}`, updatedAt: Date.now() },
-            { merge: true },
-          ).catch(() => {});
-        }
-      }
       const isGoogleProvider = Boolean(
         auth.currentUser?.providerData?.some(p => p.providerId === 'google.com'),
       );
@@ -1687,17 +1676,7 @@ export function startBootstrap(): () => void {
         if (isPhoneOnlyNoEmail) {
           const userSnap = await getDoc(doc(db, 'users', currentUser.uid)).catch(() => null);
           if (userSnap && !userSnap.exists()) {
-            let methodLabel = 'Email, Google, or Apple';
-            const digits = (currentUser.phoneNumber || '').replace(/\D/g, '').slice(-10);
-            if (digits.length === 10) {
-              const regSnap = await getDoc(doc(db, 'phone_registry', digits)).catch(() => null);
-              const ownerUid = regSnap?.exists() ? (regSnap.data()?.uid as string | undefined) : undefined;
-              const ownerSnap = ownerUid ? await getDoc(doc(db, 'users', ownerUid)).catch(() => null) : null;
-              const prov = String(ownerSnap?.data()?.authProvider || ownerSnap?.data()?.provider || '').toLowerCase();
-              if (prov.includes('google')) methodLabel = 'Google';
-              else if (prov.includes('apple')) methodLabel = 'Apple';
-              else if (prov.includes('password') || prov.includes('email')) methodLabel = 'Email';
-            }
+            const methodLabel = 'Email, Google, or Apple';
             await signOut(auth).catch(() => {});
             setS(s => ({ authSigning: 0, authF: { ...s.authF, inEmail: '', inPw: '' } }));
             go('auth');

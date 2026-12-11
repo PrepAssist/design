@@ -144,17 +144,11 @@ function AccountSheet(): React.JSX.Element {
     closeSheet();
   };
 
-  const persistLinkedPhone = async (tenDigits: string, e164: string): Promise<void> => {
+  const persistLinkedPhone = async (tenDigits: string, _e164: string): Promise<void> => {
     const uid = getCurrentUid();
     if (uid && tenDigits.length === 10) {
-      await Promise.all([
-        setDoc(doc(db, 'users', uid), { phoneNumber: e164 }, { merge: true }).catch(() => {}),
-        setDoc(
-          doc(db, 'phone_registry', tenDigits),
-          { uid, phone: e164, updatedAt: Date.now() },
-          { merge: true },
-        ).catch(() => {}),
-      ]);
+      const { updateVerifiedPhoneAPI } = require('../../services/api') as typeof import('../../services/api');
+      await updateVerifiedPhoneAPI().catch(() => {});
       setS(st => ({ me: { ...st.me, phone: tenDigits } }));
     }
   };
@@ -218,17 +212,6 @@ function AccountSheet(): React.JSX.Element {
         setError(msg);
         toast(msg, 'x');
         return;
-      }
-      if (avail.fallbackNeeded) {
-        const regSnap = await getDoc(doc(db, 'phone_registry', tenDigits)).catch(() => null);
-        const regUid = regSnap?.exists() ? (regSnap.data() as { uid?: string })?.uid : undefined;
-        if (regSnap?.exists() && regUid && regUid !== getCurrentUid()) {
-          setPhoneErr(true);
-          const msg = 'This mobile number is already connected to another account.';
-          setError(msg);
-          toast(msg, 'x');
-          return;
-        }
       }
       const e164 = `+91${tenDigits}`;
       const verId = await sendPhoneVerificationCode(e164, forceResend);
@@ -376,17 +359,6 @@ function AccountSheet(): React.JSX.Element {
           setError(msg);
           toast(msg, 'x');
           return;
-        }
-        if (avail.fallbackNeeded) {
-          const regSnap = await getDoc(doc(db, 'phone_registry', tenDigits)).catch(() => null);
-          const regUid = regSnap?.exists() ? (regSnap.data() as { uid?: string })?.uid : undefined;
-          if (regSnap?.exists() && regUid && regUid !== uid) {
-            setPhoneErr(true);
-            const msg = 'This mobile number is already connected to another account.';
-            setError(msg);
-            toast(msg, 'x');
-            return;
-          }
         }
       }
 

@@ -30,6 +30,7 @@ import { auth, db } from '../../services/firebase';
 import safeStorage from '../../services/safeStorage';
 import {
   checkAuthAvailabilityAPI,
+  updateVerifiedPhoneAPI,
   completeSignupAPI,
   issueTrustedDeviceAPI,
   loginWithTrustedDeviceAPI,
@@ -564,14 +565,6 @@ export async function checkSignupIdentifierAvailability(
     );
     return false;
   }
-  if (avail.fallbackNeeded) {
-    const regSnap = await getDoc(doc(db, 'phone_registry', cleanPhone)).catch(() => null);
-    if (regSnap?.exists()) {
-      setS(s => ({ authErr: s.authErr.includes('upPhone') ? s.authErr : [...s.authErr, 'upPhone'] }));
-      toast('An account is already connected with this mobile number. Please sign in instead.', 'x');
-      return false;
-    }
-  }
   return true;
 }
 
@@ -621,14 +614,7 @@ export async function ensureUserProfile(
         role: 'student',
         createdAt: new Date().toISOString(),
       });
-      const digits = normalizePhoneDigits(normalizedPhone);
-      if (digits.length === 10) {
-        setDoc(
-          doc(db, 'phone_registry', digits),
-          { uid: user.uid, phone: formatPhoneE164(digits), updatedAt: Date.now() },
-          { merge: true },
-        ).catch(() => { });
-      }
+      // phone_registry is updated server-side via complete-signup / update-phone
       if (user.email) {
         sendWelcomeEmailAPI({ to: user.email, userName: resolvedName }).catch(() => { });
       }
@@ -645,13 +631,7 @@ export async function ensureUserProfile(
         ...(phone ? { phoneNumber: normalizedPhone } : {}),
       }).catch(() => { });
     }
-    if (resolvedDigits.length === 10) {
-      setDoc(
-        doc(db, 'phone_registry', resolvedDigits),
-        { uid: user.uid, phone: formatPhoneE164(resolvedDigits), updatedAt: Date.now() },
-        { merge: true },
-      ).catch(() => { });
-    }
+    // phone_registry is updated server-side via complete-signup / update-phone
     return {
       phoneDigits: resolvedDigits,
       isNew: false,
@@ -1008,12 +988,6 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
         return;
       }
       if (avail.fallbackNeeded) {
-        const regSnap = await getDoc(doc(db, 'phone_registry', cleanPhone)).catch(() => null);
-        if (regSnap?.exists()) {
-          setS(s => ({ authErr: s.authErr.includes('upPhone') ? s.authErr : [...s.authErr, 'upPhone'] }));
-          toast('An account is already connected with this mobile number. Please sign in instead.', 'x');
-          return;
-        }
         try {
           const [emailSnap, phoneSnap] = await Promise.all([
             getDocs(query(collection(db, 'users'), where('email', '==', email), limit(1))),
@@ -1088,13 +1062,7 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
           const existingSnap = await getDoc(doc(db, 'users', cred.user.uid)).catch(() => null);
           const hasOtherProvider = cred.user.providerData?.some(p => p.providerId !== 'phone');
           if (existingSnap?.exists() || Boolean(cred.user.email) || hasOtherProvider) {
-            if (cleanPhone.length === 10) {
-              await setDoc(
-                doc(db, 'phone_registry', cleanPhone),
-                { uid: cred.user.uid, phone: phoneE164, updatedAt: Date.now() },
-                { merge: true },
-              ).catch(() => { });
-            }
+            await updateVerifiedPhoneAPI().catch(() => { });
             await signOut(auth).catch(() => { });
             pendingSignup = null;
             setS(st => ({
@@ -1431,14 +1399,7 @@ export async function verifySignupPhoneOtp(): Promise<void> {
     const existingSnap = await getDoc(doc(db, 'users', cred.user.uid)).catch(() => null);
     const hasOtherProvider = cred.user.providerData?.some(p => p.providerId !== 'phone');
     if (existingSnap?.exists() || Boolean(cred.user.email) || hasOtherProvider) {
-      const digits = normalizePhoneDigits(s.signupPhone);
-      if (digits.length === 10) {
-        await setDoc(
-          doc(db, 'phone_registry', digits),
-          { uid: cred.user.uid, phone: formatPhoneE164(digits), updatedAt: Date.now() },
-          { merge: true },
-        ).catch(() => { });
-      }
+      await updateVerifiedPhoneAPI().catch(() => { });
       await signOut(auth).catch(() => { });
       pendingSignup = null;
       setS(st => ({
@@ -1485,14 +1446,7 @@ export async function resendSignupPhoneOtp(): Promise<void> {
           const existingSnap = await getDoc(doc(db, 'users', cred.user.uid)).catch(() => null);
           const hasOtherProvider = cred.user.providerData?.some(p => p.providerId !== 'phone');
           if (existingSnap?.exists() || Boolean(cred.user.email) || hasOtherProvider) {
-            const digits = normalizePhoneDigits(phoneE164);
-            if (digits.length === 10) {
-              await setDoc(
-                doc(db, 'phone_registry', digits),
-                { uid: cred.user.uid, phone: formatPhoneE164(digits), updatedAt: Date.now() },
-                { merge: true },
-              ).catch(() => { });
-            }
+            await updateVerifiedPhoneAPI().catch(() => { });
             await signOut(auth).catch(() => { });
             pendingSignup = null;
             setS(st => ({
