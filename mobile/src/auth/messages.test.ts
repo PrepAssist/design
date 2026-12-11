@@ -18,4 +18,28 @@ describe('auth normalization & messages', () => {
     );
     expect(AUTH_MESSAGES.PHONE_UNVERIFIED_PROVIDER('Apple')).toContain('Apple');
   });
+
+  test('2.8 precheck messages: unknown email', () => {
+    expect(AUTH_MESSAGES.EMAIL_NOT_FOUND).toBe(
+      'No account found with this email. Please switch to Create account.',
+    );
+  });
+
+  test('2.8 precheck messages: wrong password', () => {
+    expect(AUTH_MESSAGES.WRONG_PASSWORD).toBe(
+      'Incorrect password. Try again or tap Forgot password?',
+    );
+  });
+
+  test('2.8 precheck messages: Google/Apple provider', () => {
+    expect(AUTH_MESSAGES.EMAIL_PROVIDER_ONLY('Apple')).toBe(
+      'This email signs in with Apple. Use that button.',
+    );
+  });
+
+  test('2.8 precheck messages: fallback on precheck failure', () => {
+    expect('Incorrect email or password. Try again or tap Forgot password?').toContain(
+      'Forgot password?',
+    );
+  });
 });

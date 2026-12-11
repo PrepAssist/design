@@ -995,6 +995,8 @@ async function runSubmitAuth(kind: 'in' | 'up'): Promise<void> {
             toast('Incorrect password. Try again or tap Forgot password?', 'x');
             return;
           }
+          toast('Incorrect email or password. Try again or tap Forgot password?', 'x');
+          return;
         }
         throw signInErr;
       }

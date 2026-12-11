@@ -412,23 +412,31 @@ function AccountScreen(): React.JSX.Element {
       <Personal />
       <View style={s.sec}>
         <Txt style={[ME.h6, s.h6]}>Email & Mobile</Txt>
-        <Row
-          ri="g"
-          icon="mail"
-          title={email || 'Not linked'}
-          sub={hasEmail ? 'Used for sign-in and receipts' : 'Tap Verify to link your email'}
-          first
-          after={
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              {hasEmail ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
-              {live ? (
-                <Pressable style={s.lnk} onPress={() => openChangeModal('email')} testID="account.changeEmail">
-                  <Txt style={s.lnkT}>{hasEmail ? 'Change' : 'Verify'}</Txt>
-                </Pressable>
-              ) : null}
-            </View>
-          }
-        />
+        {(() => {
+          const provs = auth.currentUser?.providerData?.map(p => p.providerId) || [];
+          const hasPassword = provs.includes('password');
+          const oauthProvider = provs.includes('google.com') ? 'Google' : provs.includes('apple.com') ? 'Apple' : null;
+          const isReadOnlyOAuth = live && !hasPassword && oauthProvider !== null;
+          return (
+            <Row
+              ri="g"
+              icon="mail"
+              title={isReadOnlyOAuth ? `Signed in with ${oauthProvider}: ${email || 'Hidden'}` : (email || 'Not linked')}
+              sub={isReadOnlyOAuth ? 'Sign-in email (managed by provider)' : (hasEmail ? 'Used for sign-in and receipts' : 'Tap Verify to link your email')}
+              first
+              after={
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {hasEmail ? <Badge ok icon="check" label="Verified" /> : <Badge label="Pending" />}
+                  {live && !isReadOnlyOAuth ? (
+                    <Pressable style={s.lnk} onPress={() => openChangeModal('email')} testID="account.changeEmail">
+                      <Txt style={s.lnkT}>{hasEmail ? 'Change' : 'Verify'}</Txt>
+                    </Pressable>
+                  ) : null}
+                </View>
+              }
+            />
+          );
+        })()}
         <Row
           ri="b"
           icon="phone"
