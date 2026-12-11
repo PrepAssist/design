@@ -539,7 +539,7 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
         expect.anything(),
         expect.objectContaining({ verId: 'signup-ver-1', code: '654321' }),
       );
-      expect(getS().signupPhoneVerified).toBe(false);
+      expect(getS().signupPhoneVerified).toBe(true);
 
       // Now both verified -> links EmailAuthProvider credential and advances to app
       (require('../../services/firebase') as { auth: { currentUser: unknown } }).auth.currentUser =
