@@ -217,23 +217,13 @@ function Personal(): React.JSX.Element {
           onSubmitEditing={() => emailRef.current?.focus()}
           testID="account.phone"
         />
-        <Field
-          {...({ ref: emailRef } as object)}
-          label="Email"
-          value={em}
-          onChangeText={setEm}
-          radius={12}
-          style={s.fl}
-          inputMode="email"
-          autoCapitalize="none"
-          returnKeyType="done"
-          onSubmitEditing={save}
-          testID="account.email"
-        />
-        {otpStep !== 'none' ? (
+        {otpStep === 'phone' ? (
           <>
+            <Txt style={{ fontSize: 12, color: '#1B8AD3', marginBottom: 6, fontWeight: '600' }}>
+              {`Enter the 6-digit OTP sent to +91 ${normDigits(ph)}`}
+            </Txt>
             <Field
-              label={otpStep === 'phone' ? '6-digit Phone OTP' : '6-digit Email OTP'}
+              label="6-digit Phone OTP"
               value={otpCode}
               onChangeText={setOtpCode}
               radius={12}
@@ -251,12 +241,52 @@ function Personal(): React.JSX.Element {
               testID="account.verifyOtp"
             >
               <Icon name="check" size={16} color="#fff" />
-              <Txt style={[s.wideT, s.whiteText]}>
-                {otpBusy ? 'Verifying…' : otpStep === 'phone' ? 'Verify & Save Phone' : 'Verify & Save Email'}
-              </Txt>
+              <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Verifying…' : 'Verify & Save Phone'}</Txt>
             </Pressable>
           </>
-        ) : (
+        ) : null}
+        <Field
+          {...({ ref: emailRef } as object)}
+          label="Email"
+          value={em}
+          onChangeText={setEm}
+          radius={12}
+          style={s.fl}
+          inputMode="email"
+          autoCapitalize="none"
+          returnKeyType="done"
+          onSubmitEditing={save}
+          testID="account.email"
+        />
+        {otpStep === 'email' ? (
+          <>
+            <Txt style={{ fontSize: 12, color: '#1B8AD3', marginBottom: 6, fontWeight: '600' }}>
+              {`Enter the 6-digit OTP sent to ${em.trim().toLowerCase()}`}
+            </Txt>
+            <Field
+              label="6-digit Email OTP"
+              value={otpCode}
+              onChangeText={setOtpCode}
+              radius={12}
+              style={s.fl}
+              inputMode="numeric"
+              maxLength={6}
+              returnKeyType="done"
+              onSubmitEditing={verifyAndSaveOtp}
+              testID="account.otp"
+            />
+            <Pressable
+              style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
+              onPress={verifyAndSaveOtp}
+              disabled={otpBusy}
+              testID="account.verifyOtp"
+            >
+              <Icon name="check" size={16} color="#fff" />
+              <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Verifying…' : 'Verify & Save Email'}</Txt>
+            </Pressable>
+          </>
+        ) : null}
+        {otpStep === 'none' ? (
           <Pressable
             style={[s.wide, s.save, otpBusy && { opacity: 0.6 }]}
             onPress={save}
@@ -266,7 +296,7 @@ function Personal(): React.JSX.Element {
             <Icon name="check" size={16} color="#fff" />
             <Txt style={[s.wideT, s.whiteText]}>{otpBusy ? 'Sending OTP…' : 'Save changes'}</Txt>
           </Pressable>
-        )}
+        ) : null}
       </View>
     );
   }
