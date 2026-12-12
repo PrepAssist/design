@@ -35,3 +35,21 @@ test('.ug-card > .pcta is never recoloured and .ug-card.u-pro > .pcta is always 
   expect(look('free', 'pro')).toEqual({ barrel: '#2A1478', label: '#fff' });
   expect(look('ultimate', 'pro')).toEqual({ barrel: '#2A1478', label: '#fff' });
 });
+
+it('idle renders label unchanged; loading keeps barrel colour and shows loadingLabel', () => {
+  let r!: ReactTestRenderer.ReactTestRenderer;
+  ReactTestRenderer.act(() => {
+    r = ReactTestRenderer.create(
+      <PenCTA label="Sign in" loadingLabel="Signing in…" loading={false} testID="pcta.test" />,
+    );
+  });
+  const idleBtn = r.root.findAll(n => n.props.accessibilityLabel !== undefined)[0];
+  expect(idleBtn.props.accessibilityLabel).toBe('Sign in');
+
+  ReactTestRenderer.act(() => {
+    r.update(<PenCTA label="Sign in" loadingLabel="Signing in…" loading testID="pcta.test" />);
+  });
+  const loadingBtn = r.root.findAll(n => n.props.accessibilityLabel !== undefined)[0];
+  expect(loadingBtn.props.accessibilityLabel).toBe('Signing in…');
+  expect(loadingBtn.props.accessibilityState).toEqual({ busy: true });
+});

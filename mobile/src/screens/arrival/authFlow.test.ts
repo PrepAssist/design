@@ -455,6 +455,9 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     const signedInInput = r.root.findByProps({ testID: 'sheet.forgot.email' });
     expect(signedInInput.props.editable).toBe(false);
     expect(signedInInput.props.value).toBe('signedin@prepassist.in');
+    testAct(() => {
+      r.unmount();
+    });
     firebaseMod.auth.currentUser = null;
   });
 
@@ -846,6 +849,9 @@ describe('dashboard auth parity (smart login, availability pre-check, social pho
     const signedInInput = r.root.findByProps({ testID: 'sheet.forgot.email' });
     expect(signedInInput.props.editable).toBe(false);
     expect(signedInInput.props.value).toBe('signedin@prepassist.in');
+    testAct(() => {
+      r.unmount();
+    });
     firebaseMod.auth.currentUser = null;
   });
 
