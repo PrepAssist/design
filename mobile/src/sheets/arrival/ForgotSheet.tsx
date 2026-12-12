@@ -4,7 +4,9 @@
 import React, { useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from '../../actions';
-import { Btn, Fld, SheetFrame } from '../../components';
+import { Fld, SheetFrame } from '../../components';
+import { AuthButton } from '../../components/AuthButton';
+import { AUTH_LOADING_LABELS } from '../../auth/messages';
 import { closeSheet, toast } from '../../navigation/nav';
 import { auth } from '../../services/firebase';
 import { isDemoHarnessMode } from '../../services/session';
@@ -79,10 +81,11 @@ function ForgotSheet(): React.JSX.Element {
           {err}
         </Txt>
       ) : null}
-      <Btn
+      <AuthButton
         variant="brand"
-        wide
-        label={authBusy ? 'Sending…' : 'Send reset link'}
+        label="Send reset link"
+        loadingLabel={AUTH_LOADING_LABELS.SEND_RESET_LINK}
+        loading={authBusy}
         disabled={authBusy}
         onPress={submit}
         testID="sheet.forgot.send"

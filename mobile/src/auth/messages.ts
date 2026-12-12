@@ -39,3 +39,17 @@ export const AUTH_MESSAGES = {
   SESSION_REVOKED: 'Your session expired or was signed out from another device. Please sign in again.',
   ACCOUNT_DISABLED: 'This account has been disabled. Please contact support.',
 } as const;
+
+export const AUTH_LOADING_LABELS = {
+  SIGN_IN: 'Signing in…',
+  CREATE_ACCOUNT: 'Creating account…',
+  SEND_OTP: 'Sending OTP…',
+  VERIFY: 'Verifying…',
+  RESEND: 'Resending…',
+  SEND_RESET_LINK: 'Sending link…',
+  SAVE: 'Saving…',
+  GOOGLE: 'Connecting to Google…',
+  APPLE: 'Connecting to Apple…',
+  LOGOUT: 'Signing out…',
+  DELETE: 'Deleting…',
+} as const;
