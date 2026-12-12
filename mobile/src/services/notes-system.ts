@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, getDocs, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
 import { cacheManager } from './cacheManager';
 import { db } from './firebase';
 
@@ -46,6 +46,8 @@ export interface AdminNoteItem {
   keyTakeaways?: string[];
   tableOfContents?: TocItem[];
   pdfUrl: string;
+  contentType?: 'html' | 'pdf';
+  keywords?: string[];
   fileName: string;
   fileSizeBytes: number;
   storagePath?: string;
@@ -103,7 +105,9 @@ export async function fetchNotesSystem(forceRefresh = false, publishedOnly = tru
   }
   try {
     const notesRef = collection(db, 'notes_system');
-    const q = publishedOnly ? query(notesRef, where('status', '==', 'published')) : notesRef;
+    const q = publishedOnly
+      ? query(notesRef, where('status', '==', 'published'), limit(100))
+      : query(notesRef, limit(100));
     const snap = await getDocs(q);
     const items: AdminNoteItem[] = [];
     snap.forEach(d => {

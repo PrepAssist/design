@@ -11,6 +11,7 @@ import { getLiveNotesSystem, setLiveNotesSystem, subscribeLiveHydration } from '
 import { fetchNotesSystem, NOTE_BADGES, NOTE_SUBJECTS } from '../../services/notes-system';
 import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { adminNoteToReaderView } from '../../services/studyHelpers';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { useStore, setS } from '../../store';
 import { font, Txt } from '../../theme';
 import { ProcBox } from '../practice/parts/Proc';
@@ -86,7 +87,7 @@ function NotesysScreen(): React.JSX.Element {
     const matchesBadge = !live || selectedBadge === 'All' || n.tag === selectedBadge;
     const matchesQuery =
       !q ||
-      (n.t + ' ' + n.subj + ' ' + n.tag + ' ' + (n.glance || []).join(' ')).toLowerCase().includes(q);
+      (n.t + ' ' + n.subj + ' ' + n.tag + ' ' + (n.glance || []).join(' ') + ' ' + ((n as unknown as { keywords?: string[] }).keywords || []).join(' ')).toLowerCase().includes(q);
     return matchesSubj && matchesBadge && matchesQuery;
   });
 
@@ -116,7 +117,7 @@ function NotesysScreen(): React.JSX.Element {
       <View style={s.glassBar}>
         <Pressable
           style={[s.glassPill, (nsys.subj !== 'All' || openFilter === 'subj') && s.glassPillSubjOn]}
-          onPress={() => setOpenFilter(cur => (cur === 'subj' ? null : 'subj'))}
+          onPress={() => { dismissKeyboard(); setOpenFilter(cur => (cur === 'subj' ? null : 'subj')); }}
           testID="notesys.filter.subj"
         >
           <Icon name="filter" size={12} color={nsys.subj !== 'All' ? '#C8622B' : '#5B6472'} />
@@ -129,7 +130,7 @@ function NotesysScreen(): React.JSX.Element {
         {live ? (
           <Pressable
             style={[s.glassPill, (selectedBadge !== 'All' || openFilter === 'badge') && s.glassPillBadgeOn]}
-            onPress={() => setOpenFilter(cur => (cur === 'badge' ? null : 'badge'))}
+            onPress={() => { dismissKeyboard(); setOpenFilter(cur => (cur === 'badge' ? null : 'badge')); }}
             testID="notesys.filter.badge"
           >
             <Icon name="bookmark" size={12} color={selectedBadge !== 'All' ? '#3B5BCC' : '#5B6472'} />
@@ -149,8 +150,10 @@ function NotesysScreen(): React.JSX.Element {
               return (
                 <Pressable
                   key={sub}
+                  hitSlop={4}
                   style={[s.chip, isOn && s.chipOn]}
                   onPress={() => {
+                    dismissKeyboard();
                     act('nsSubj', sub);
                     setOpenFilter(null);
                   }}
@@ -172,8 +175,10 @@ function NotesysScreen(): React.JSX.Element {
               return (
                 <Pressable
                   key={badge}
+                  hitSlop={6}
                   style={[s.badgeChip, isOn && s.badgeChipOn]}
                   onPress={() => {
+                    dismissKeyboard();
                     setSelectedBadge(badge);
                     setOpenFilter(null);
                   }}
@@ -199,8 +204,9 @@ function NotesysScreen(): React.JSX.Element {
         </View>
         {live ? (
           <Pressable
+            hitSlop={8}
             style={[s.refreshBtn, refreshing && s.refreshBtnBusy]}
-            onPress={handleRefresh}
+            onPress={() => { dismissKeyboard(); handleRefresh(); }}
             disabled={refreshing}
             testID="notesys.refresh"
           >
@@ -287,6 +293,7 @@ const s = StyleSheet.create({
   },
   glassPill: {
     flex: 1,
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
