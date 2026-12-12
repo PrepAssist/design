@@ -368,7 +368,7 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
           );
         })()}
         <View style={s.sectionsWrap} onLayout={e => { sectionsTopRef.current = e.nativeEvent.layout.y; }}>
-          {n.sec.map((sec, ki) => {
+          {!(n as unknown as { pdfUrl?: string }).pdfUrl ? n.sec.map((sec, ki) => {
             const isTrap = sec[2] === 'trap';
             return (
               <View
@@ -398,7 +398,7 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
                 )}
               </View>
             );
-          })}
+          }) : null}
         </View>
 
         <View style={s.endWrap}>
