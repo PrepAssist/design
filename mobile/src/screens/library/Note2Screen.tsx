@@ -3,6 +3,7 @@
 // Source: PrepAssist.html L8055-L8059 (nrMount)
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
+import { openPdfNative } from '../../services/shareIntent';
 import { act } from '../../actions';
 import { Btn, Icon, RichText } from '../../components';
 import type { RichTextStyles } from '../../components';
@@ -188,7 +189,7 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
     return (
       <View style={s.root} testID="note2.empty">
         <View style={[s.topBar, { paddingTop: sat, height: 48 + sat }]}>
-          <Pressable style={s.topIb} onPress={() => act('back')} testID="note2.back">
+          <Pressable style={s.topIb} hitSlop={6} onPress={() => act('back')} accessibilityLabel="Back" testID="note2.back">
             <Icon name="back" size={18} color="#14161C" />
           </Pressable>
           <View style={s.srcWrap}>
@@ -224,7 +225,7 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
   return (
     <View style={s.root} testID="view.note2">
       <View style={[s.topBar, { paddingTop: sat, height: 48 + sat }]}>
-        <Pressable style={s.topIb} onPress={() => act('back')} testID="note2.back">
+        <Pressable style={s.topIb} hitSlop={6} onPress={() => act('back')} accessibilityLabel="Back" testID="note2.back">
           <Icon name="back" size={18} color="#14161C" />
         </Pressable>
         <View style={s.srcWrap}>
@@ -233,6 +234,7 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
         </View>
         <Pressable
           style={[s.topIb, arSize > 1 && s.aaOn]}
+          hitSlop={6}
           onPress={() => act('arSize')}
           accessibilityLabel="Text size"
           testID="note2.arSize"
@@ -241,18 +243,22 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
         </Pressable>
         <Pressable
           style={[s.topIb, isSaved && s.saveOn]}
+          hitSlop={6}
           onPress={() => act('nrSave', n.id)}
+          accessibilityLabel="Bookmark compendium"
           testID="note2.save"
         >
           <Icon name="bookmark" size={18} color={isSaved ? '#1B8AD3' : '#14161C'} />
         </Pressable>
-        <Pressable style={s.topIb} onPress={handleShare} accessibilityLabel="Share compendium" testID="note2.share">
+        <Pressable style={s.topIb} hitSlop={6} onPress={handleShare} accessibilityLabel="Share compendium" testID="note2.share">
           <Icon name="share" size={18} color="#14161C" />
         </Pressable>
         <Pressable
           style={s.topIb}
+          hitSlop={6}
           onPress={() => act('nrDl', n.id)}
           disabled={isDownloadingPdf}
+          accessibilityLabel="Download PDF"
           testID="note2.download"
         >
           {isDownloadingPdf ? (
@@ -274,6 +280,8 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
         contentContainerStyle={s.scrollerContent}
         onScroll={handleScroll}
         scrollEventThrottle={64}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
         <View style={s.hero}>
@@ -291,7 +299,7 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
             {n.pyq ? (
               <View style={s.metaItem}>
                 <Icon name="target" size={12} color="#6C5DD3" />
-                <Txt style={[s.metaTx, { color: '#6C5DD3' }]}>{`${n.pyq} PYQs linked`}</Txt>
+                <Txt style={[s.metaTx, s.metaTxPurple]}>{`${n.pyq} PYQs linked`}</Txt>
               </View>
             ) : null}
           </View>
@@ -342,6 +350,23 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
           </View>
         </View>
 
+        {(() => {
+          const pdfUrl = (n as unknown as { pdfUrl?: string }).pdfUrl;
+          if (!pdfUrl) return null;
+          return (
+            <View style={{ marginBottom: 16 }}>
+              <Btn
+                variant="brand"
+                label="Open PDF"
+                onPress={() => {
+                  openPdfNative(pdfUrl, n.t).catch(() => {
+                    toast('Could not open PDF', 'x');
+                  });
+                }}
+              />
+            </View>
+          );
+        })()}
         <View style={s.sectionsWrap} onLayout={e => { sectionsTopRef.current = e.nativeEvent.layout.y; }}>
           {n.sec.map((sec, ki) => {
             const isTrap = sec[2] === 'trap';
@@ -563,6 +588,7 @@ const s = StyleSheet.create({
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   metaItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   metaTx: { fontSize: 12, color: '#7A8494' },
+  metaTxPurple: { color: '#6C5DD3' },
   metaTag: { ...font('sans', 600), fontSize: 11.5, color: '#4A505B', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: '#F1F4F8' },
   verBox: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 12, backgroundColor: '#F3F9F5', marginTop: 14 },
   verTxt: { flex: 1 },
@@ -577,7 +603,7 @@ const s = StyleSheet.create({
   tocBox: { marginBottom: 16 },
   tocH: { ...font('sans', 800), fontSize: 10.5, letterSpacing: 1.4, color: '#8A93A0', marginBottom: 8 },
   tocList: { gap: 6 },
-  tocBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
+  tocBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingVertical: 6 },
   tocIdx: { width: 22, height: 22, borderRadius: 6, backgroundColor: '#F1F4F8', alignItems: 'center', justifyContent: 'center' },
   tocIdxTrap: { backgroundColor: '#FDECEC' },
   tocIdxTx: { ...font('sans', 700), fontSize: 11, color: '#14161C' },
@@ -605,7 +631,7 @@ const s = StyleSheet.create({
   nextSm: { fontSize: 11.5, color: '#7A8494' },
   nextB: { ...font('book', 600), fontSize: 15, color: '#14161C', marginTop: 2 },
   dock: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: '#F1F4F8', backgroundColor: '#FFFFFF', paddingVertical: 6 },
-  dockBtn: { flex: 1, alignItems: 'center', paddingVertical: 4 },
+  dockBtn: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingVertical: 4 },
   dockTx: { ...font('sans', 600), fontSize: 10.5, color: '#5B6472', marginTop: 2 },
   helpfulBox: { padding: 14, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E6EBF1', gap: 10 },
   helpfulPrompt: { ...font('sans', 700), fontSize: 13, color: '#14161C' },
