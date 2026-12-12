@@ -20,6 +20,7 @@ import Animated, {
 import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { act } from '../../actions';
 import { PenCTA } from '../../components';
+import { AUTH_LOADING_LABELS } from '../../auth/messages';
 import { auth } from '../../services/firebase';
 import { useTransition } from '../../shell/anim';
 import { dismissKeyboard } from '../../shell/keyboard';
@@ -377,18 +378,15 @@ function VerifyStage(): React.JSX.Element {
           )}
         </KeyboardAwareScrollView>
         <View>
-          <View style={[styles.ctaWrap, authBusy && styles.btnOff]} pointerEvents={authBusy ? 'none' : 'auto'}>
+          <View style={styles.ctaWrap} pointerEvents={authBusy ? 'none' : 'auto'}>
             <PenCTA
-              label={done ? 'Opening your desk' : authBusy ? 'Verifying…' : 'Complete & continue'}
+              label={done ? 'Opening your desk' : 'Complete & continue'}
+              loading={authBusy && !done}
+              loadingLabel={AUTH_LOADING_LABELS.VERIFY}
               accessibilityLabel="Complete verification and continue"
               onPress={authBusy ? undefined : handleComplete}
               testID="verify.verified"
             />
-            {authBusy ? (
-              <View style={styles.ctaSpin} pointerEvents="none">
-                <Txt style={styles.ctaSpinT}>…</Txt>
-              </View>
-            ) : null}
           </View>
           <View style={styles.links}>
             <Ul

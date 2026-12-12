@@ -35,16 +35,17 @@
 // The view that carries the shadow is larger than the button by the reach of the shadow (3 sigma, plus
 // the 12 px offset; the same above and below so that the scale of :active keeps its centre), because
 // an Android RenderEffect may be confined to the bounds of its view. It takes no touches.
-import React from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { easeVar } from '../shell/anim';
 import { font } from '../theme/fonts';
 import { Txt } from '../theme/Txt';
 import { usePlan } from '../theme/useTheme';
 import { Icon } from './Icon';
+import { AuthButtonContent, AuthButtonShimmer } from './AuthButton';
 
 /**
  * Which barrel colours to draw.
@@ -66,6 +67,8 @@ export interface PenCTAProps {
   /** Margins and the like from the owning screen (see the contextual rules above). */
   style?: StyleProp<ViewStyle>;
   testID?: string;
+  loading?: boolean;
+  loadingLabel?: string;
 }
 
 type Barrel = 'free' | 'pro' | 'ultimate';
@@ -144,7 +147,7 @@ const styles = StyleSheet.create({
   gold: { color: LABEL_ULTIMATE },
 });
 
-function Pen({ barrel }: { barrel: Barrel }): React.JSX.Element {
+const Pen = React.memo(function PenImpl({ barrel }: { barrel: Barrel }): React.JSX.Element {
   const stops = BARREL[barrel];
   return (
     <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" viewBox="0 0 360 60" preserveAspectRatio="none">
@@ -184,47 +187,66 @@ function Pen({ barrel }: { barrel: Barrel }): React.JSX.Element {
       <Rect x={80} y={12} width={200} height={2} rx={1} fill="rgba(255,255,255,.35)" />
     </Svg>
   );
-}
+});
 
-export function PenCTA({
+export const PenCTA = React.memo(function PenCTAImpl({
   label,
   onPress,
   tone = 'plan',
   accessibilityLabel,
   style,
   testID,
+  loading = false,
+  loadingLabel,
 }: PenCTAProps): React.JSX.Element {
   const plan = usePlan();
   const barrel: Barrel = tone === 'plan' ? plan : tone;
   const gold = tone === 'plan' && plan === 'ultimate';
 
   const p = useSharedValue(0);
+  useEffect(() => () => cancelAnimation(p), [p]);
   const press = useAnimatedStyle(() => ({
     transform: [{ translateX: 6 * p.value }, { scale: 1 - 0.01 * p.value }],
   }));
+  const handlePressIn = useCallback(() => {
+    p.value = withTiming(1, { duration: PRESS_MS, easing: easeVar });
+  }, [p]);
+  const handlePressOut = useCallback(() => {
+    p.value = withTiming(0, { duration: PRESS_MS, easing: easeVar });
+  }, [p]);
 
   return (
     <Pressable
       style={[styles.pcta, style]}
-      onPress={onPress}
-      onPressIn={() => {
-        p.value = withTiming(1, { duration: PRESS_MS, easing: easeVar });
-      }}
-      onPressOut={() => {
-        p.value = withTiming(0, { duration: PRESS_MS, easing: easeVar });
-      }}
+      onPress={loading ? undefined : onPress}
+      onPressIn={loading ? undefined : handlePressIn}
+      onPressOut={loading ? undefined : handlePressOut}
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={loading ? { busy: true } : undefined}
+      accessibilityLabel={loading && loadingLabel ? loadingLabel : (accessibilityLabel ?? label)}
       testID={testID}>
       <Animated.View style={[styles.body, press]}>
         <View style={styles.pen}>
           <Pen barrel={barrel} />
+          <AuthButtonShimmer active={loading} />
           <View style={styles.lab}>
-            <Txt style={[styles.labText, gold ? styles.gold : styles.white]}>{label}</Txt>
-            <Icon name="arrow" size={18} color={gold ? LABEL_ULTIMATE : LABEL_WHITE} />
+            {loading ? (
+              <AuthButtonContent
+                loading
+                label={label}
+                loadingLabel={loadingLabel ?? label}
+                color={gold ? LABEL_ULTIMATE : LABEL_WHITE}
+                textStyle={[styles.labText, gold ? styles.gold : styles.white]}
+              />
+            ) : (
+              <>
+                <Txt style={[styles.labText, gold ? styles.gold : styles.white]}>{label}</Txt>
+                <Icon name="arrow" size={18} color={gold ? LABEL_ULTIMATE : LABEL_WHITE} />
+              </>
+            )}
           </View>
         </View>
       </Animated.View>
     </Pressable>
   );
-}
+});

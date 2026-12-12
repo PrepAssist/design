@@ -28,6 +28,7 @@ import Animated, {
 import Svg, { Path } from 'react-native-svg';
 import { act } from '../../actions';
 import { Field, Logo, PenCTA, Icon } from '../../components';
+import { AUTH_LOADING_LABELS } from '../../auth/messages';
 import { easeVar } from '../../shell/anim';
 import { dismissKeyboard } from '../../shell/keyboard';
 import { getS, setS, useStore } from '../../store';
@@ -578,18 +579,15 @@ function AuthStage(): React.JSX.Element {
             )}
           </FormIn>
         </View>
-        <Animated.View style={[styles.penRow, wiggle, authBusy && styles.ctaBusy]} pointerEvents={authBusy ? 'none' : 'auto'}>
+        <Animated.View style={[styles.penRow, wiggle]} pointerEvents={authBusy ? 'none' : 'auto'}>
           <PenCTA
             label={inLabel}
+            loading={authBusy}
+            loadingLabel={inLabel.toLowerCase().includes('otp') ? AUTH_LOADING_LABELS.SEND_OTP : AUTH_LOADING_LABELS.SIGN_IN}
             onPress={authBusy ? undefined : handleSignInPress}
             accessibilityLabel={inLabel}
             testID="auth.signin"
           />
-          {authBusy ? (
-            <View style={styles.ctaSpin} pointerEvents="none">
-              <Txt style={styles.ctaSpinT}>…</Txt>
-            </View>
-          ) : null}
         </Animated.View>
         <Foot up={false} sab={sab} busy={authBusy} />
         <Animated.View style={kbSpacerStyle} />
@@ -727,18 +725,15 @@ function AuthStage(): React.JSX.Element {
                 <Txt style={styles.upAltT}>Already registered? </Txt>
                 <Ul label="Sign in" textStyle={styles.upAltA} onPress={() => switchTab('in')} testID="auth.upAlt" />
               </View>
-              <Animated.View style={[styles.btnUp, wiggle, authBusy && styles.ctaBusy]} pointerEvents={authBusy ? 'none' : 'auto'}>
+              <Animated.View style={[styles.btnUp, wiggle]} pointerEvents={authBusy ? 'none' : 'auto'}>
                 <PenCTA
-                  label={authBusy ? 'Creating account…' : 'Create account'}
+                  label="Create account"
+                  loading={authBusy}
+                  loadingLabel={AUTH_LOADING_LABELS.CREATE_ACCOUNT}
                   onPress={authBusy ? undefined : handleSignUpPress}
                   accessibilityLabel={authBusy ? 'Creating account' : 'Create account'}
                   testID="auth.signup"
                 />
-                {authBusy ? (
-                  <View style={styles.ctaSpin} pointerEvents="none">
-                    <Txt style={styles.ctaSpinT}>…</Txt>
-                  </View>
-                ) : null}
               </Animated.View>
             </FormIn>
           </View>
