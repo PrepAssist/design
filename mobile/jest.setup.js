@@ -269,3 +269,16 @@ jest.mock('react-native-keyboard-controller', () => {
     KeyboardAwareScrollView: React.forwardRef((props, ref) => React.createElement(ScrollView, { ...props, ref })),
   };
 });
+
+jest.mock('react-native-pdf', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  return function MockPdf(props: Record<string, unknown>) {
+    return React.createElement(View, { ...props, testID: props.testID || 'mock.pdf' });
+  };
+});
+
+jest.mock('react-native-blob-util', () => ({
+  __esModule: true,
+  default: { fs: { dirs: { CacheDir: '/tmp', DocumentDir: '/tmp' } } },
+}));

@@ -551,7 +551,7 @@ function AccountScreen(): React.JSX.Element {
         <Row
           ri="v"
           logo
-          title="PrepAssist v1.1.0"
+          title="PrepAssist v1.1.7"
           sub={Platform.OS === 'android' ? 'Android' : 'iOS'}
           first
           after={<Badge ok label="Up to date" />}

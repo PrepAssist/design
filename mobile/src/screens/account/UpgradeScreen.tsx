@@ -3,11 +3,12 @@
 // Computed from reference/android/view-upgrade, -topup, -pack-selected, -pro, -ultimate.
 // Focus view: the page is `.scroll.ug-scroll` (padding-bottom 100) holding the hero and the body.
 // Not ported: text-underline-offset (React Native draws the underline at the font's own offset).
-import React, { useEffect, useReducer, useRef } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
+import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import type { LayoutChangeEvent } from 'react-native';
 import Animated, {
   Easing,
+  cancelAnimation,
   interpolateColor,
   useAnimatedStyle,
   useSharedValue,
@@ -52,9 +53,13 @@ const spkPath = ([x, y, r]: [number, number, number]): string =>
   } -${r * 0.3} ${r * 2} -${r * 2}Z`;
 
 /** .ug-spk path: opacity .8 (attribute) <-> .35 at 50 %, 3 s ease-in-out, even children 1.2 s later. */
-function Sparkle({ i }: { i: number }): React.JSX.Element {
+function Sparkle({ i, active }: { i: number; active: boolean }): React.JSX.Element {
   const o = useSharedValue(0.8);
   useEffect(() => {
+    if (!active) {
+      cancelAnimation(o);
+      return;
+    }
     const half = { duration: 1500, easing: Easing.inOut(Easing.ease) };
     const loop = withRepeat(
       withSequence(withTiming(0.35, half), withTiming(0.8, half)),
@@ -62,7 +67,10 @@ function Sparkle({ i }: { i: number }): React.JSX.Element {
       false,
     );
     o.value = i % 2 ? withDelay(1200, loop) : loop;
-  }, [i, o]);
+    return () => {
+      cancelAnimation(o);
+    };
+  }, [i, o, active]);
   const st = useAnimatedStyle(() => ({ opacity: o.value }));
   return (
     <Animated.View style={[StyleSheet.absoluteFill, st]} pointerEvents="none">
@@ -263,8 +271,12 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
           <Icon name={p.ic as IconName} color={C.icC} />
         </View>
         <View style={s.chBody}>
-          <Txt style={[s.h3, { color: C.h3 }]}>{p.n}</Txt>
-          <Txt style={[s.chS, { color: C.sub }]}>{p.kind}</Txt>
+          <Txt style={[s.h3, { color: C.h3 }]} numberOfLines={1} ellipsizeMode="tail">
+            {p.n}
+          </Txt>
+          <Txt style={[s.chS, { color: C.sub }]} numberOfLines={1} ellipsizeMode="tail">
+            {p.kind}
+          </Txt>
         </View>
         <View style={s.price}>
           <Txt style={[s.priceB, { color: C.price }]}>{resolveDisplayPrice('plan', p.id, p.p)}</Txt>
@@ -285,7 +297,7 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
       {cur ? (
         <View style={[s.btn, ult ? s.nowU : s.now]}>
           <Icon name="check" size={18} color={ult ? '#B6F2D2' : '#2F8A4A'} />
-          <Txt style={[s.btnT, { color: ult ? '#B6F2D2' : '#2F8A4A' }]}>
+          <Txt style={[s.btnT, ult ? s.btnTNowU : s.btnTNow]}>
             Your current plan
           </Txt>
         </View>
@@ -299,11 +311,14 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
           <Pressable
             disabled
             style={[s.btn, s.btnDisabled]}
-            onPress={() => {}}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: true }}
+            accessibilityLabel="Storage limit reached"
+            accessibilityHint="Clear up space in your Cloud Vault to add more storage"
             testID="upgrade.buy.vault"
           >
             <Icon name="lock" size={18} color="#7A8494" />
-            <Txt style={[s.btnT, { color: '#7A8494' }]}>Limit Reached</Txt>
+            <Txt style={[s.btnT, s.btnTMuted]}>Limit Reached</Txt>
           </Pressable>
         </View>
       ) : p.id === 'pro' ? (
@@ -320,7 +335,7 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
           testID="upgrade.buy.starter"
         >
           <Icon name="spark" size={18} color="#fff" />
-          <Txt style={[s.btnT, { color: '#fff' }]}>Unlock Starter</Txt>
+          <Txt style={[s.btnT, s.btnTWhite]}>Unlock Starter</Txt>
         </Pressable>
       ) : (
         <Pressable
@@ -333,7 +348,7 @@ function Card({ p }: { p: PlansItem }): React.JSX.Element {
             size={18}
             color={ult ? '#2A1D05' : '#fff'}
           />
-          <Txt style={[s.btnT, { color: ult ? '#2A1D05' : '#fff' }]}>
+          <Txt style={[s.btnT, ult ? s.btnTUlt : s.btnTWhite]}>
             {ult
               ? 'Go Ultimate'
               : live && M.vault
@@ -395,6 +410,7 @@ function ThemeStrip(): React.JSX.Element {
       {cur !== 'free' && (!isLiveSession() || isDemoHarnessMode()) ? (
         <Pressable
           style={s.free}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
           onPress={() => act('planFree')}
           testID="upgrade.planFree"
         >
@@ -465,6 +481,20 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
   const { sat } = useInsets();
   const plan = usePlan();
   const M = useStore(st => st.me);
+  const screenActive = useStore(
+    st => st.stack.length === 0 || st.stack[st.stack.length - 1]?.key === entryKey,
+  );
+  const [appActive, setAppActive] = useState(
+    () => AppState.currentState === 'active' || AppState.currentState === 'unknown',
+  );
+  useEffect(() => {
+    const sub = AppState.addEventListener?.('change', next => {
+      setAppActive(next === 'active');
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, []);
   const [, bumpPrices] = useReducer(x => x + 1, 0);
   const ref = useRef<Scrollable | null>(null);
   const packsY = useRef<number | null>(null);
@@ -490,8 +520,7 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
     packsY.current = bodyY.current + e.nativeEvent.layout.y;
     setUpgradePacksY(entryKey, packsY.current);
   };
-  const live = isLiveSession() && !isDemoHarnessMode();
-  const showDevSkus = live;
+  const showDevSkus = false;
   const selectedPackIdx =
     M.pack === -1 && showDevSkus
       ? -1
@@ -507,6 +536,8 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
       style={StyleSheet.absoluteFill}
       contentContainerStyle={s.scroll}
       showsVerticalScrollIndicator={false}
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled"
       testID="upgrade.scroll"
     >
       <View
@@ -516,11 +547,12 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
         ]}
       >
         {SPK.map((_, i) => (
-          <Sparkle key={i} i={i} />
+          <Sparkle key={i} i={i} active={appActive && screenActive} />
         ))}
         <View style={s.tb}>
           <Pressable
             style={s.ib}
+            hitSlop={6}
             onPress={() => act('back')}
             accessibilityLabel="Close"
             testID="upgrade.close"
@@ -529,6 +561,7 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
           </Pressable>
           <Txt style={s.tbT}>Plans</Txt>
           <Pressable
+            hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
             onPress={() => act('restore')}
             testID="upgrade.restore.top"
           >
@@ -575,7 +608,8 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
         {PLANS.map(p => (
           <Card key={p.id} p={p} />
         ))}
-        <ThemeStrip />
+        {/* Plan-based colors: hidden */}
+        {false && <ThemeStrip />}
         <View style={s.packs} onLayout={onPacks}>
           <View style={s.ch}>
             <View style={[s.ic, s.icPk]}>
@@ -622,14 +656,6 @@ function UpgradeScreen({ arg, entryKey }: ViewProps): React.JSX.Element {
             Privacy Policy
           </Txt>
         </Txt>
-        <Pressable
-          style={s.restore}
-          onPress={() => act('restore')}
-          testID="upgrade.restore"
-        >
-          <Icon name="refresh" size={16} color="#5B6472" />
-          <Txt style={s.restoreT}>Restore purchases</Txt>
-        </Pressable>
       </View>
     </ScrollView>
   );
@@ -821,7 +847,12 @@ const s = StyleSheet.create({
     backgroundColor: '#0EA5E9',
     boxShadow: '0px 14px 24px -14px rgba(14, 165, 233, 0.85)',
   },
-  btnDisabled: { backgroundColor: '#E6EBF1' },
+  btnDisabled: {
+    backgroundColor: '#E6EBF1',
+    borderWidth: 1,
+    borderColor: '#D6DCE5',
+    opacity: 0.78,
+  },
   limitWarn: {
     backgroundColor: '#FDECEC',
     borderWidth: 1,
@@ -1062,6 +1093,11 @@ const s = StyleSheet.create({
     lineHeight: 19.575,
     color: '#5B6472',
   },
+  btnTNowU: { color: '#B6F2D2' },
+  btnTNow: { color: '#2F8A4A' },
+  btnTMuted: { color: '#7A8494' },
+  btnTWhite: { color: '#fff' },
+  btnTUlt: { color: '#2A1D05' },
 });
 
 const view: ViewDef = {

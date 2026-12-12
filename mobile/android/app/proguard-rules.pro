@@ -59,3 +59,7 @@
 -keepclassmembers class * {
   @com.facebook.proguard.annotations.DoNotStrip *;
 }
+
+# react-native-pdf / pdfium
+-keep class com.shockwave.** { *; }
+-keepclassmembers class com.shockwave.** { *; }

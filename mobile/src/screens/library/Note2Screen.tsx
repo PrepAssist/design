@@ -3,12 +3,13 @@
 // Source: PrepAssist.html L8055-L8059 (nrMount)
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
+import { NotePdfView } from '../../components/notes/NotePdfView';
 import { openPdfNative } from '../../services/shareIntent';
 import { act } from '../../actions';
 import { Btn, Icon, RichText } from '../../components';
 import type { RichTextStyles } from '../../components';
 import { NOTESYS } from '../../data';
-import { toast } from '../../navigation/nav';
+import { back, toast } from '../../navigation/nav';
 import type { ViewDef, ViewProps } from '../../navigation/routes';
 import { getLiveNotesSystem, subscribeLiveHydration } from '../../services/bootstrap';
 import { saveUserFlashcard } from '../../services/flashcards';
@@ -185,6 +186,16 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
     }
   };
 
+  const viewedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const id = n?.id;
+    if (id && viewedRef.current !== id) {
+      viewedRef.current = id;
+      const { incrementNoteView } = require('../../services/notes-system') as typeof import('../../services/notes-system');
+      incrementNoteView(id).catch(() => {});
+    }
+  }, [n?.id]);
+
   if (!n) {
     return (
       <View style={s.root} testID="note2.empty">
@@ -221,6 +232,18 @@ function Note2Screen({ arg }: ViewProps): React.JSX.Element {
     setHelpful(vote);
     toast(vote ? 'Glad this note helped!' : 'Thanks for the feedback!', 'check');
   };
+
+  const rawAdminNote = liveRaw.find(x => x.id === id);
+  const pdfUrl = rawAdminNote?.pdfUrl || '';
+  const isPdfNote = rawAdminNote?.contentType === 'pdf' || Boolean(pdfUrl);
+
+  if (isPdfNote) {
+    return (
+      <View style={s.root} testID="view.note2.pdf">
+        <NotePdfView pdfUrl={pdfUrl} title={n.t} onBack={() => back()} />
+      </View>
+    );
+  }
 
   return (
     <View style={s.root} testID="view.note2">

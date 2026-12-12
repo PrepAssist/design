@@ -1,7 +1,8 @@
 // Source: PrepAssist.html L7997-L8005 (VIEWS.notesys)
 // Source: PrepAssist.html L4165-L4190 (.ns-card, .ns-tp, .ns-ft)
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import ReactNativeBlobUtil from 'react-native-blob-util';
 import { act } from '../../actions';
 import { Icon } from '../../components';
 import { NOTESYS } from '../../data';
@@ -245,6 +246,12 @@ function NotesysScreen(): React.JSX.Element {
                 <View style={s.tagBadge}>
                   <Txt style={s.tagTx}>{n.tag}</Txt>
                 </View>
+                {((n as unknown as { contentType?: string; pdfUrl?: string }).contentType === 'pdf' ||
+                  Boolean((n as unknown as { pdfUrl?: string }).pdfUrl)) ? (
+                  <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }}>
+                    <Txt style={[s.tagTx, { color: '#92400E' }]}>PDF</Txt>
+                  </View>
+                ) : null}
               </View>
               <Txt style={s.cardTitle}>{n.t}</Txt>
               <View style={s.ft}>
@@ -253,6 +260,44 @@ function NotesysScreen(): React.JSX.Element {
                   <Txt style={s.ftTime}>{`${n.min} min read · ${n.date}`}</Txt>
                 </View>
                 <View style={s.ftRight}>
+                  {(() => {
+                    const rawPdfUrl = (live ? getLiveNotesSystem().find(x => x.id === n.id)?.pdfUrl : undefined) || (n as unknown as { pdfUrl?: string }).pdfUrl;
+                    if (!rawPdfUrl) return null;
+                    return (
+                      <Pressable
+                        onPress={e => {
+                          e.stopPropagation?.();
+                          const safeName = `${(n.t || 'note').replace(/[^a-z0-9]/gi, '_')}.pdf`;
+                          if (Platform.OS === 'android') {
+                            ReactNativeBlobUtil.config({
+                              addAndroidDownloads: {
+                                useDownloadManager: true,
+                                notification: true,
+                                title: safeName,
+                                description: 'Downloading PDF note',
+                                mime: 'application/pdf',
+                                mediaScannable: true,
+                                path: `${ReactNativeBlobUtil.fs.dirs.DownloadDir}/${safeName}`,
+                              },
+                            })
+                              .fetch('GET', rawPdfUrl)
+                              .catch(() => {});
+                          } else {
+                            ReactNativeBlobUtil.config({
+                              fileCache: true,
+                              path: `${ReactNativeBlobUtil.fs.dirs.DocumentDir}/${safeName}`,
+                            })
+                              .fetch('GET', rawPdfUrl)
+                              .catch(() => {});
+                          }
+                        }}
+                        hitSlop={8}
+                        style={{ padding: 4 }}
+                        accessibilityLabel="Download PDF">
+                        <Icon name="download" size={14} color="#5B6472" />
+                      </Pressable>
+                    );
+                  })()}
                   <Txt style={s.ftLink}>Read note</Txt>
                   <Icon name="arrow" size={12} color="#1B8AD3" />
                 </View>
