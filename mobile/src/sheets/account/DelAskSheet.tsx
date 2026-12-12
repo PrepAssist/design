@@ -3,12 +3,15 @@
 // Computed from reference/android/sheet-delAsk and sheet-delAsk-confirmed. The button is enabled
 // when the input, trimmed and upper-cased, is DELETE; opacity .35 while disabled, transition .2s.
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { StyleSheet, TextInput, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { act } from '../../actions';
 import { Icon, SheetFrame } from '../../components';
+import { AuthButton } from '../../components/AuthButton';
+import { AUTH_LOADING_LABELS } from '../../auth/messages';
 import { isDemoHarnessMode, isLiveSession } from '../../services/session';
 import { easeCss, useTransition } from '../../shell/anim';
+import { dismissKeyboard } from '../../shell/keyboard';
 import { useStore } from '../../store';
 import { font, fontPx, palettes, Txt } from '../../theme';
 
@@ -34,61 +37,71 @@ function DelAskSheet(): React.JSX.Element {
     `${credits} AI credits`,
     'Your study streak and all progress',
   ];
+  const submit = () => {
+    dismissKeyboard();
+    if (ok) act('delGo');
+  };
   return (
     <SheetFrame
       title="Delete account?"
+      onClose={() => {
+        dismissKeyboard();
+        act('closeSheet');
+      }}
       testID="sheet.delAsk"
-      scrollProps={{ keyboardShouldPersistTaps: 'handled' }}
+      scrollProps={{ keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag' }}
     >
       <View style={s.warn}>
-        <View style={s.warnIc}>
-          <Icon name="trash" color="#fff" />
-        </View>
-        <Txt style={s.warnP}>
-          This permanently removes your account, notes, Cloud Vault files,
-          evaluations and remaining credits. It can’t be undone.
-        </Txt>
-      </View>
-      <View style={s.list}>
-        {items.map(x => (
-          <View key={x} style={s.li}>
-            <Icon name="x" size={15} color="#C0392B" />
-            <Txt style={s.liT}>{x}</Txt>
+          <View style={s.warnIc}>
+            <Icon name="trash" color="#fff" />
           </View>
-        ))}
-      </View>
-      <Txt style={s.lab}>
-        {'Type '}
-        <Txt style={s.labB}>DELETE</Txt>
-        {' to confirm'}
-      </Txt>
-      <View>
-        {focus ? <View style={s.ring} /> : null}
-        <TextInput
-          value={v}
-          onChangeText={setV}
-          autoComplete="off"
-          autoCorrect={false}
-          allowFontScaling={false}
-          underlineColorAndroid="transparent"
-          cursorColor={palettes.free.ink}
-          onFocus={() => setFocus(true)}
-          onBlur={() => setFocus(false)}
-          style={[s.in, focus && s.inFocus]}
-          testID="sheet.delAsk.input"
-        />
-      </View>
-      <Animated.View style={go}>
-        <Pressable
-          style={s.go}
-          disabled={!ok}
-          onPress={() => act('delGo')}
-          testID="sheet.delAsk.go"
-        >
-          <Icon name="trash" size={17} color="#fff" />
-          <Txt style={s.goT}>Delete my account</Txt>
-        </Pressable>
-      </Animated.View>
+          <Txt style={s.warnP}>
+            This permanently removes your account, notes, Cloud Vault files,
+            evaluations and remaining credits. It can’t be undone.
+          </Txt>
+        </View>
+        <View style={s.list}>
+          {items.map(x => (
+            <View key={x} style={s.li}>
+              <Icon name="x" size={15} color="#C0392B" />
+              <Txt style={s.liT}>{x}</Txt>
+            </View>
+          ))}
+        </View>
+        <Txt style={s.lab}>
+          {'Type '}
+          <Txt style={s.labB}>DELETE</Txt>
+          {' to confirm'}
+        </Txt>
+        <View>
+          {focus ? <View style={s.ring} /> : null}
+          <TextInput
+            value={v}
+            onChangeText={setV}
+            autoComplete="off"
+            autoCorrect={false}
+            allowFontScaling={false}
+            underlineColorAndroid="transparent"
+            cursorColor={palettes.free.ink}
+            returnKeyType="done"
+            onSubmitEditing={submit}
+            onFocus={() => setFocus(true)}
+            onBlur={() => setFocus(false)}
+            style={[s.in, focus && s.inFocus]}
+            testID="sheet.delAsk.input"
+          />
+        </View>
+        <Animated.View style={go}>
+          <AuthButton
+            variant="danger"
+            label="Delete my account"
+            loadingLabel={AUTH_LOADING_LABELS.DELETE}
+            disabled={!ok}
+            onPress={submit}
+            leftIcon={<Icon name="trash" size={17} color="#fff" />}
+            testID="sheet.delAsk.go"
+          />
+        </Animated.View>
     </SheetFrame>
   );
 }
