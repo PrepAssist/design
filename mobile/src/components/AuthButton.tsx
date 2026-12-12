@@ -26,6 +26,145 @@ export interface AuthButtonProps {
   leftIcon?: React.ReactNode;
 }
 
+export function useAuthButtonState(loading: boolean) {
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [minLoading, setMinLoading] = useState(false);
+  const loadingStartRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled?.()
+      .then(v => {
+        if (mounted) setReduceMotion(Boolean(v));
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (loading) {
+      loadingStartRef.current = Date.now();
+      setMinLoading(true);
+      return;
+    }
+    if (loadingStartRef.current !== null) {
+      const elapsed = Date.now() - loadingStartRef.current;
+      loadingStartRef.current = null;
+      if (elapsed < 300) {
+        const t = setTimeout(() => setMinLoading(false), 300 - elapsed);
+        return () => clearTimeout(t);
+      }
+    }
+    setMinLoading(false);
+  }, [loading]);
+
+  return { isBusy: loading || minLoading, reduceMotion };
+}
+
+export function AuthButtonShimmer({ active }: { active: boolean }): React.JSX.Element | null {
+  const shimmerAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!active) {
+      shimmerAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(shimmerAnim, {
+        toValue: 1,
+        duration: 1200,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [active, shimmerAnim]);
+
+  if (!active) return null;
+  const shimmerTranslate = shimmerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-180, 260],
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.shimmer, { transform: [{ translateX: shimmerTranslate }] }]}
+    />
+  );
+}
+
+export function AuthButtonContent({
+  loading,
+  label,
+  loadingLabel,
+  status,
+  color = '#FFFFFF',
+  textStyle,
+  testID,
+}: {
+  loading: boolean;
+  label: string;
+  loadingLabel: string;
+  status?: AuthButtonStatus;
+  color?: string;
+  textStyle?: StyleProp<any>;
+  testID?: string;
+}): React.JSX.Element {
+  const { isBusy, reduceMotion } = useAuthButtonState(loading);
+  const spinAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!isBusy || reduceMotion) {
+      spinAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(spinAnim, {
+        toValue: 1,
+        duration: 900,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isBusy, reduceMotion, spinAnim]);
+
+  const effectiveStatus: AuthButtonStatus = status ?? (isBusy ? 'loading' : 'idle');
+  const displayText =
+    effectiveStatus === 'success' ? 'Done' : isBusy ? loadingLabel : label;
+
+  return (
+    <Animated.View style={styles.inner}>
+      {effectiveStatus === 'success' ? (
+        <Icon name="check" size={16} color={color} />
+      ) : isBusy ? (
+        <Animated.View
+          testID={testID ? `${testID}.spinner` : undefined}
+          style={[
+            styles.spinner,
+            {
+              borderColor: 'rgba(255,255,255,0.35)',
+              borderTopColor: color,
+              transform: [
+                {
+                  rotate: spinAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: ['0deg', '360deg'],
+                  }),
+                },
+              ],
+            },
+          ]}
+        />
+      ) : null}
+      <Txt style={textStyle ?? [styles.txt, { color }]}>{displayText}</Txt>
+    </Animated.View>
+  );
+}
+
 export function AuthButton({
   label,
   loadingLabel,

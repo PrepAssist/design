@@ -17,6 +17,8 @@ import { toast } from '../../navigation/nav';
 import { auth } from '../../services/firebase';
 import { dismissKeyboard } from '../../shell/keyboard';
 import { setS, useStore } from '../../store';
+import { AuthButtonContent } from '../../components/AuthButton';
+import { AUTH_LOADING_LABELS } from '../../auth/messages';
 import { font, Txt } from '../../theme';
 import { AcHolo } from './AcHolo';
 import { ME } from './mePage';
@@ -492,13 +494,23 @@ function AccountScreen(): React.JSX.Element {
                 />
                 <Pressable style={[s.wide, s.save, changeBusy && { opacity: 0.6 }]} onPress={verifyChangeOtp} disabled={changeBusy}>
                   <Icon name="check" size={16} color="#fff" />
-                  <Txt style={[s.wideT, s.whiteText]}>{changeBusy ? 'Verifying…' : 'Verify & Save'}</Txt>
+                  <AuthButtonContent
+                    loading={changeBusy}
+                    label="Verify & Save"
+                    loadingLabel={AUTH_LOADING_LABELS.VERIFY}
+                    textStyle={[s.wideT, s.whiteText]}
+                  />
                 </Pressable>
               </>
             ) : (
               <Pressable style={[s.wide, s.save, changeBusy && { opacity: 0.6 }]} onPress={sendChangeOtp} disabled={changeBusy}>
                 <Icon name="mail" size={16} color="#fff" />
-                <Txt style={[s.wideT, s.whiteText]}>{changeBusy ? 'Sending OTP…' : 'Send OTP'}</Txt>
+                <AuthButtonContent
+                  loading={changeBusy}
+                  label="Send OTP"
+                  loadingLabel={AUTH_LOADING_LABELS.SEND_OTP}
+                  textStyle={[s.wideT, s.whiteText]}
+                />
               </Pressable>
             )}
           </View>
